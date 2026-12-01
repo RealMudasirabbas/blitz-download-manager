@@ -27,12 +27,13 @@ export function runFfmpeg(args, { signal, onStderr, onStdout, cwd } = {}) {
     const onAbort = () => proc.kill();
     signal?.addEventListener('abort', onAbort, { once: true });
     proc.on('error', reject);
-    proc.on('close', (code) => {
+    proc.on('close', (code, sig) => {
       signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) return reject(new Error('aborted'));
       if (code === 0) return resolve(err);
       const lines = err.trim().split(/\r?\n/).slice(-3).join(' | ');
-      reject(new Error(`FFmpeg failed: ${lines || 'exit code ' + code}`));
+      const how = sig ? `stopped by ${sig}` : `exit code ${code}`;
+      reject(new Error(`FFmpeg failed (${how})${lines ? ': ' + lines : ''}`));
     });
   });
 }

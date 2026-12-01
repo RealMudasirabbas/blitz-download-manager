@@ -13,13 +13,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - name: Install
-        run: npm ci
+        # ffmpeg-static downloads FFmpeg from GitHub releases, which occasionally fails: retry.
+        shell: bash
+        run: |
+          for i in 1 2 3; do npm ci && exit 0; echo "npm ci failed, retry $i"; sleep 15; done
+          exit 1
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # tests don't need the Electron runtime
       - name: Test

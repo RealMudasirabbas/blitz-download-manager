@@ -80,9 +80,10 @@ test('server without range support falls back to one connection', async () => {
 });
 
 test('pause and resume (including from saved state) gives an intact file', async () => {
-  const d = new Download({ url: `${base}/big.bin?delay=10`, dir: tmp, connections: 4, minSegment: 128 * 1024 });
+  const d = new Download({ url: `${base}/big.bin?delay=30`, dir: tmp, connections: 4, minSegment: 128 * 1024 });
   const run = d.start();
-  await sleep(300);
+  // Pause as soon as data is arriving (a fixed wait is too long on fast machines).
+  while (d.downloaded < 256 * 1024) await sleep(5);
   await d.pause();
   await run;
   assert.equal(d.status, 'paused');
