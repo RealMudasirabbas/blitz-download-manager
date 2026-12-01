@@ -1,0 +1,6 @@
+node_modules/
+dist/
+data/
+*.blitzpart
+.blitz-*.json
+release/

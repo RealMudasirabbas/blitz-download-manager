@@ -1,0 +1,33 @@
+{
+  "name": "blitz-download-manager",
+  "productName": "Blitz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Blitz: a fast multi-connection download manager with pause/resume, queue, scheduler, categories, speed limiter, video grabber, desktop app, CLI and browser integration.",
+  "author": "Blitz",
+  "type": "module",
+  "main": "electron/main.js",
+  "bin": {
+    "blitz": "src/cli.js"
+  },
+  "scripts": {
+    "app": "electron .",
+    "start": "node src/server.js",
+    "cli": "node src/cli.js",
+    "test": "node --test \"test/*.test.js\"",
+    "icons": "node scripts/make-icon.js --extension",
+    "dist": "node scripts/make-icon.js && electron-builder --win dir --publish never",
+    "installer": "node scripts/make-icon.js && electron-builder --win nsis --publish never"
+  },
+  "engines": {
+    "node": ">=20.3"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "39.8.10",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  }
+}
