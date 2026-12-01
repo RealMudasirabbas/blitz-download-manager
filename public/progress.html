@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blitz</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="icon.png" />
+  <style>
+    body { display: block; padding: 12px 14px; font-size: 13px; overflow: hidden; }
+    .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
+    .tabs button { border-radius: 6px 6px 0 0; border-bottom: none; padding: 5px 12px; background: var(--panel-2); color: var(--muted); }
+    .tabs button.active { background: var(--panel); color: var(--text); font-weight: 600; border-color: var(--border); }
+    .tab { display: none; background: var(--panel); border: 1px solid var(--border); border-top: none; padding: 12px 14px; height: 200px; }
+    .tab.active { display: block; }
+    .url { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 10px; }
+    .grid { display: grid; grid-template-columns: 150px 1fr; row-gap: 4px; }
+    .grid div:nth-child(odd) { color: var(--muted); }
+    .grid div:nth-child(even) { font-variant-numeric: tabular-nums; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .big-bar { height: 22px; margin: 12px 0; border-radius: 5px; }
+    .big-bar > div { transition: width .4s; }
+    .actions { display: flex; gap: 8px; }
+    .actions .grow { flex: 1; }
+    .actions button { min-width: 96px; }
+    #more h4 { margin: 14px 0 6px; font-weight: 600; text-align: center; color: var(--muted); font-size: 12px; }
+    .segbar { margin: 0 0 10px; }
+    .conns { height: 118px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+    .conns table { font-size: 12.5px; }
+    .conns td, .conns th { padding: 4px 9px; }
+    .conns th:nth-child(1) { width: 50px; }
+    .conns th:nth-child(2) { width: 130px; }
+    .conns th:nth-child(3) { width: auto; }
+    .opt label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    .opt input[type=number] { width: 110px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+    .done-msg { color: var(--ok); font-weight: 600; }
+    .err-msg { color: var(--err); font-weight: 600; white-space: normal !important; }
+  </style>
+</head>
+<body>
+  <div class="tabs">
+    <button data-tab="status" class="active">Download status</button>
+    <button data-tab="limit">Speed limiter</button>
+    <button data-tab="complete">Options on completion</button>
+  </div>
+
+  <section class="tab active" id="tab-status">
+    <div class="url" id="url"></div>
+    <div class="grid">
+      <div>Status</div><div id="status"></div>
+      <div>File size</div><div id="size"></div>
+      <div>Downloaded</div><div id="downloaded"></div>
+      <div>Transfer rate</div><div id="rate"></div>
+      <div>Time left</div><div id="eta"></div>
+      <div>Resume capability</div><div id="resume"></div>
+      <div>Save as</div><div id="path"></div>
+    </div>
+  </section>
+
+  <section class="tab opt" id="tab-limit">
+    <label><input type="checkbox" id="lim-on" /> Use the speed limiter for this download</label>
+    <label>Maximum speed <input type="number" id="lim-kb" min="1" step="50" value="500" /> KB/s</label>
+    <p class="hint">The total limit for all downloads is in Settings in the main window.</p>
+  </section>
+
+  <section class="tab opt" id="tab-complete">
+    <label><input type="radio" name="oc" value="none" /> Do nothing</label>
+    <label><input type="radio" name="oc" value="open" /> Open the file</label>
+    <label><input type="radio" name="oc" value="folder" /> Show the file in its folder</label>
+  </section>
+
+  <div class="bar big-bar" id="bar"><div></div></div>
+
+  <div class="actions">
+    <button id="toggle">&lt;&lt; Hide details</button>
+    <span class="grow"></span>
+    <button id="hide" class="hidden" title="Keep downloading in the tray">Hide</button>
+    <button id="refresh" class="primary hidden" title="Open the website, click download again, and Blitz continues where it stopped">Refresh link</button>
+    <button id="open" class="primary hidden">Open</button>
+    <button id="folder" class="hidden">Open folder</button>
+    <button id="pause">Pause</button>
+    <button id="cancel">Cancel</button>
+  </div>
+
+  <div id="more">
+    <h4>Start positions and download progress by connections</h4>
+    <div class="segbar" id="segbar"></div>
+    <div class="conns">
+      <table>
+        <thead><tr><th>N.</th><th class="num">Downloaded</th><th>Info</th></tr></thead>
+        <tbody id="conn-rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const id = new URLSearchParams(location.search).get('id');
+    let d = null;
+
+    const fmtBytes = (n) => {
+      if (n == null) return 'Unknown';
+      const u = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return `${n.toFixed(i === 0 ? 0 : 3)} ${u[i]}`;
+    };
+    const fmtTime = (s) => {
+      if (s == null || !isFinite(s)) return '';
+      s = Math.round(s);
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      return h ? `${h} hr ${m} min` : m ? `${m} min ${sec} sec` : `${sec} sec`;
+    };
+    const api = (path, method = 'POST', body = {}) =>
+      fetch('/api/' + path, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'DELETE' ? undefined : JSON.stringify(body) });
+
+    function render() {
+      if (!d) return;
+      const pct = d.progress != null ? d.progress * 100 : null;
+      const name = d.filename || 'Starting…';
+      document.title = d.status === 'completed' ? `Download complete: ${name}` : pct != null ? `${Math.floor(pct)}% ${name}` : name;
+
+      $('#url').textContent = d.url;
+      $('#url').title = d.url;
+      const statusText = d.phase === 'joining' ? 'Joining video and audio…' : {
+        downloading: d.activeConnections ? 'Receiving data…' : 'Connecting…',
+        queued: 'Waiting in queue', paused: 'Paused', completed: 'Download complete', error: 'Error', scheduled: 'Waiting for the scheduler',
+      }[d.status];
+      const st = $('#status');
+      st.textContent = d.status === 'error' ? d.error : statusText;
+      st.className = d.status === 'completed' ? 'done-msg' : d.status === 'error' ? 'err-msg' : '';
+      $('#size').textContent = d.size != null ? (d.sizeEstimated ? '~' : '') + fmtBytes(d.size) : 'Unknown';
+      $('#downloaded').textContent = fmtBytes(d.downloaded) + (pct != null ? `  ( ${pct.toFixed(2)} % )` : '');
+      $('#rate').textContent = d.status === 'downloading' ? fmtBytes(d.speed) + '/sec' : '';
+      $('#eta').textContent = d.status === 'downloading' && d.size && d.speed > 0 ? fmtTime((d.size - d.downloaded) / d.speed) : '';
+      $('#resume').textContent = d.kind === 'hls' || d.resumable ? 'Yes' : d.segments.length ? 'No' : '';
+      $('#path').textContent = d.filePath || d.dir;
+      $('#path').title = d.filePath || d.dir;
+
+      const bar = $('#bar');
+      bar.className = 'bar big-bar' + (d.status === 'completed' ? ' done' : d.status === 'error' ? ' error' : '');
+      bar.firstElementChild.style.width = (pct ?? 0) + '%';
+
+      const done = d.status === 'completed';
+      $('#open').classList.toggle('hidden', !done);
+      $('#folder').classList.toggle('hidden', !done);
+      const expired = d.status === 'error' && d.linkExpired;
+      $('#pause').classList.toggle('hidden', done || expired || d.waitingForLink);
+      $('#refresh').classList.toggle('hidden', !expired || d.waitingForLink);
+      if (d.waitingForLink) {
+        st.textContent = 'Waiting for the new link: click the download button on the website again';
+        st.className = '';
+      }
+      $('#hide').classList.toggle('hidden', done || !window.blitz?.hideProgress);
+      $('#pause').textContent = ['downloading', 'queued'].includes(d.status) ? 'Pause' : 'Resume';
+      $('#cancel').textContent = done ? 'Close' : 'Cancel';
+
+      // speed limiter + completion tabs (don't fight the user while editing)
+      if (document.activeElement !== $('#lim-kb')) {
+        $('#lim-on').checked = d.speedLimit > 0;
+        if (d.speedLimit > 0) $('#lim-kb').value = Math.round(d.speedLimit / 1024);
+      }
+      for (const r of document.querySelectorAll('input[name=oc]')) r.checked = r.value === (d.onComplete || 'none');
+
+      // connections
+      const total = d.size || 0;
+      let seg = '';
+      let rows = '';
+      if (done) seg = '<div class="seg" style="left:0;width:100%"></div>';
+      else if (d.kind === 'hls') {
+        seg = `<div class="seg active" style="left:0;width:${pct ?? 0}%"></div>`;
+        const info = d.hlsInfo;
+        rows = `<tr><td>1–${d.connections}</td><td class="num">${fmtBytes(d.downloaded)}</td><td>${
+          info ? `Video stream: part ${info.done} of ${info.total}${info.resolution ? ' · ' + info.resolution : ''}` : 'Reading stream…'
+        } · ${d.activeConnections} active</td></tr>`;
+      } else {
+        d.segments.forEach(([start, end, pos, active], i) => {
+          if (total) {
+            const left = (start / total) * 100;
+            seg += `<div class="seg${active ? ' active' : ''}" style="left:${left}%;width:${((pos - start) / total) * 100}%"></div>`;
+            if (start > 0) seg += `<div class="cut" style="left:${left}%"></div>`;
+          }
+          const finished = end !== null && pos > end;
+          const info = active ? 'Receiving data…' : finished ? 'Finished' : d.status === 'downloading' ? 'Waiting' : '';
+          rows += `<tr><td>${i + 1}</td><td class="num">${fmtBytes(pos - start)}</td><td>${info}</td></tr>`;
+        });
+      }
+      $('#segbar').innerHTML = seg;
+      $('#conn-rows').innerHTML = rows;
+    }
+
+    // live updates
+    const es = new EventSource('/api/events');
+    es.onmessage = (e) => {
+      const next = JSON.parse(e.data).find((x) => x.id === id);
+      if (!next) { if (d) window.close(); return; }
+      d = next;
+      render();
+    };
+
+    // tabs
+    for (const b of document.querySelectorAll('.tabs button')) {
+      b.onclick = () => {
+        document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
+        document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+      };
+    }
+
+    // details toggle (also shrinks the desktop window)
+    $('#toggle').onclick = () => {
+      const more = $('#more');
+      const hide = !more.classList.contains('hidden');
+      more.classList.toggle('hidden', hide);
+      $('#toggle').textContent = hide ? 'Show details >>' : '<< Hide details';
+      window.blitz?.resizeProgress?.(hide ? 'small' : 'large');
+    };
+
+    $('#hide').onclick = () => window.blitz?.hideProgress();
+    $('#refresh').onclick = () => api(`downloads/${id}/refresh`, 'POST', { open: true });
+    $('#pause').onclick =() => api(`downloads/${id}/${['downloading', 'queued'].includes(d?.status) ? 'pause' : 'resume'}`);
+    $('#cancel').onclick = async () => {
+      if (d && d.status !== 'completed') await api(`downloads/${id}`, 'DELETE');
+      window.close();
+    };
+    $('#open').onclick = async () => { await api(`downloads/${id}/open`); window.close(); };
+    $('#folder').onclick = async () => { await api(`downloads/${id}/open-folder`); window.close(); };
+
+    const saveLimit = () => {
+      const kb = Number($('#lim-kb').value) || 0;
+      api(`downloads/${id}/options`, 'POST', { speedLimit: $('#lim-on').checked && kb > 0 ? kb * 1024 : 0 });
+    };
+    $('#lim-on').onchange = saveLimit;
+    $('#lim-kb').onchange = () => { $('#lim-on').checked = true; saveLimit(); };
+    for (const r of document.querySelectorAll('input[name=oc]')) {
+      r.onchange = () => api(`downloads/${id}/options`, 'POST', { onComplete: r.value });
+    }
+  </script>
+</body>
+</html>

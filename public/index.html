@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blitz</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="icon.png" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand"><img class="logo" src="icon.png" alt="" /> Blitz</div>
+    <button id="btn-add" class="primary" title="Add URL (Ctrl+N)">+ Add URL</button>
+    <span class="sep"></span>
+    <button id="btn-resume" disabled>Resume</button>
+    <button id="btn-pause" disabled>Pause</button>
+    <button id="btn-delete" disabled>Delete</button>
+    <span class="sep"></span>
+    <button id="btn-resume-all">Start all</button>
+    <button id="btn-pause-all">Stop all</button>
+    <button id="btn-clear">Clear finished</button>
+    <span class="grow"></span>
+    <button id="btn-scheduler">Scheduler</button>
+    <button id="btn-settings">Settings</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" id="filters">
+      <button data-filter="all" class="active">All downloads <span></span></button>
+      <button data-filter="active">Active <span></span></button>
+      <button data-filter="unfinished">Unfinished <span></span></button>
+      <button data-filter="completed">Finished <span></span></button>
+      <button data-filter="scheduled">Scheduled <span></span></button>
+      <div class="side-head">Categories</div>
+      <button data-filter="cat:Video">Video <span></span></button>
+      <button data-filter="cat:Music">Music <span></span></button>
+      <button data-filter="cat:Documents">Documents <span></span></button>
+      <button data-filter="cat:Compressed">Compressed <span></span></button>
+      <button data-filter="cat:Programs">Programs <span></span></button>
+      <button data-filter="cat:Images">Images <span></span></button>
+      <button data-filter="cat:Other">Other <span></span></button>
+    </nav>
+
+    <main>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>File name</th><th class="num">Size</th><th>Progress</th><th class="num">Speed</th><th class="num">Time left</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" class="empty">
+          <p>No downloads yet.</p>
+          <p>Click <b>+ Add URL</b> or paste a link anywhere on this page (Ctrl+V).</p>
+        </div>
+      </div>
+
+      <section id="details" class="details hidden">
+        <div class="details-head">
+          <div>
+            <div id="d-name" class="d-name"></div>
+            <div id="d-url" class="d-url"></div>
+          </div>
+          <div class="d-actions">
+            <button id="d-refresh" class="hidden" title="Get a new link from the website and continue where it stopped">Refresh link…</button>
+            <button id="d-progress" class="hidden">Progress window</button>
+            <button id="d-open">Open</button>
+            <button id="d-folder">Show in folder</button>
+          </div>
+        </div>
+        <div class="segbar" id="d-segbar"></div>
+        <div class="d-stats" id="d-stats"></div>
+        <form class="d-verify hidden" id="d-verify">
+          <input id="d-checksum" placeholder="Paste the site's SHA-256 / SHA-1 / MD5 to check this file" spellcheck="false" />
+          <button>Verify</button>
+        </form>
+        <div class="d-options">
+          <label>Speed limit <input id="d-limit" type="number" min="0" step="50" placeholder="No limit" /> KB/s</label>
+          <label>When finished
+            <select id="d-oncomplete">
+              <option value="none">Do nothing</option>
+              <option value="open">Open the file</option>
+              <option value="folder">Show in folder</option>
+            </select>
+          </label>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <span id="sb-left">Connecting…</span>
+    <span id="sb-right"></span>
+  </footer>
+
+  <dialog id="dlg-add">
+    <form method="dialog" id="form-add">
+      <h2>Add download</h2>
+      <label>URLs (one per line)
+        <textarea name="urls" rows="5" required placeholder="https://example.com/file.zip"></textarea>
+      </label>
+      <p class="hint" id="batch-hint">Tip: a numbered series like <code>photo[001-100].jpg</code> adds all 100 files.</p>
+      <div class="row">
+        <label>Connections
+          <select name="connections">
+            <option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option><option>32</option>
+          </select>
+        </label>
+        <label class="grow">Save as (optional, single URL)
+          <input name="filename" placeholder="Use the name from the server" />
+        </label>
+      </div>
+      <label>Save to folder (optional)
+        <span class="with-btn"><input name="dir" placeholder="Default download folder" /><button type="button" class="browse hidden" data-for="dir">Browse…</button></span>
+      </label>
+      <label>Checksum to verify (optional, single URL)
+        <input name="checksum" placeholder="SHA-256, SHA-1 or MD5 published by the site" spellcheck="false" />
+      </label>
+      <p id="add-error" class="error"></p>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="later" title="Wait for the Scheduler's start time">Download later</button>
+        <button value="ok" class="primary">Start download</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-settings">
+    <form method="dialog" id="form-settings">
+      <h2>Settings</h2>
+      <label>Default download folder
+        <span class="with-btn"><input name="downloadDir" required /><button type="button" class="browse hidden" data-for="downloadDir">Browse…</button></span>
+      </label>
+      <div class="row">
+        <label>Downloads at the same time <input name="maxConcurrent" type="number" min="1" max="20" /></label>
+        <label>Connections per download <input name="connections" type="number" min="1" max="32" /></label>
+      </div>
+      <label>Total speed limit, KB/s (empty = no limit)
+        <input name="speedLimit" type="number" min="0" step="50" placeholder="No limit" />
+      </label>
+      <label class="check"><input type="checkbox" name="sortByType" /> Sort files into folders by type (Video, Music, Documents…)</label>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="primary">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-scheduler">
+    <form method="dialog" id="form-scheduler">
+      <h2>Scheduler</h2>
+      <label class="check"><input type="checkbox" name="enabled" /> Start "Download later" items automatically</label>
+      <div class="row">
+        <label>Start at <input type="time" name="start" required /></label>
+        <label>Stop at (optional) <input type="time" name="stop" /></label>
+      </div>
+      <fieldset class="days">
+        <legend>On these days</legend>
+        <label class="check"><input type="checkbox" name="day" value="1" /> Mon</label>
+        <label class="check"><input type="checkbox" name="day" value="2" /> Tue</label>
+        <label class="check"><input type="checkbox" name="day" value="3" /> Wed</label>
+        <label class="check"><input type="checkbox" name="day" value="4" /> Thu</label>
+        <label class="check"><input type="checkbox" name="day" value="5" /> Fri</label>
+        <label class="check"><input type="checkbox" name="day" value="6" /> Sat</label>
+        <label class="check"><input type="checkbox" name="day" value="0" /> Sun</label>
+      </fieldset>
+      <p class="hint" id="sched-hint"></p>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="primary">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-refresh">
+    <form method="dialog" id="form-refresh">
+      <h2>Refresh download link</h2>
+      <p class="hint">Download links from many sites stop working after a while. Get a new one and Blitz continues from
+        <b id="rf-pct"></b>. Blitz first checks the new link gives the same file.</p>
+      <div class="rf-step">
+        <b>1. Easiest:</b> open the website, then click its download button again. Blitz catches it automatically.
+        <button type="button" id="rf-open" class="primary">Open the website</button>
+        <span id="rf-waiting" class="hint count hidden">Waiting for the new link… click download on the website.</span>
+      </div>
+      <label><b>2. Or paste</b> the new link
+        <span class="with-btn"><input id="rf-url" placeholder="https://…" spellcheck="false" /><button type="button" id="rf-use">Use this link</button></span>
+      </label>
+      <p id="rf-error" class="error"></p>
+      <menu>
+        <button value="cancel" formnovalidate>Close</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-delete">
+    <form method="dialog">
+      <h2>Delete download?</h2>
+      <p id="del-text"></p>
+      <label class="check"><input type="checkbox" id="del-file" /> Also delete the file from disk</label>
+      <menu>
+        <button value="cancel">Cancel</button>
+        <button value="ok" class="danger">Delete</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
