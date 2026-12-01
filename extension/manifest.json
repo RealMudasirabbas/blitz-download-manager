@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Blitz Download Integration",
+  "version": "1.2.0",
+  "description": "Send links, browser downloads and page videos to the Blitz download manager running on this computer.",
+  "permissions": ["contextMenus", "downloads", "cookies", "storage", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Blitz", "default_popup": "popup.html" },
+  "icons": { "128": "icon.png" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["*://*.youtube.com/*", "*://*.youtube-nocookie.com/*", "*://127.0.0.1/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}
