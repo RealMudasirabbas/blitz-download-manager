@@ -26,5 +26,12 @@ jobs:
           exit 1
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # tests don't need the Electron runtime
+      - name: Use Ubuntu's FFmpeg on Linux
+        # The static Linux build from ffmpeg-static crashes (SIGSEGV) when joining tracks.
+        # Blitz ships for Windows, whose bundled FFmpeg is tested as-is in the Windows job.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          echo "FFMPEG_BIN=$(which ffmpeg)" >> "$GITHUB_ENV"
       - name: Test
         run: npm test
