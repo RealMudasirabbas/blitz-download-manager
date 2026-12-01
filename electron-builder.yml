@@ -1,0 +1,48 @@
+# Windows installer (NSIS): `npm run installer` -> release/Blitz-Setup-<version>.exe
+appId: com.blitz.app
+productName: Blitz
+copyright: Blitz
+electronVersion: 39.8.10
+asar: true
+publish: null # no auto-update server
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/**
+  - src/**
+  - public/**
+  - build/icon.png
+  - build/tray.png
+  - package.json
+  - "!**/*.test.js"
+
+# FFmpeg must be a real file on disk to run, so it is kept out of the app.asar archive
+# (ships with its GPL licence file, ffmpeg.exe.LICENSE).
+asarUnpack:
+  - node_modules/ffmpeg-static/**
+
+# The browser extension ships next to the app so users can "Load unpacked" it.
+extraResources:
+  - from: extension
+    to: extension
+
+win:
+  target: nsis
+  icon: build/icon.ico
+
+nsis:
+  artifactName: Blitz-Setup-${version}.exe
+  oneClick: false
+  perMachine: false # installs for the current user: no admin prompt
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Blitz
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  uninstallDisplayName: Blitz
