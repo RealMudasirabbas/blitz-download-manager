@@ -21,7 +21,6 @@ let manager = null;
 let quitting = false;
 let shutdownDone = false;
 let shuttingDown = false;
-let toldAboutTray = false;
 let whenDone = 'none'; // 'none' | 'shutdown' | 'sleep' (resets after it fires)
 const appStart = Date.now();
 const progressWindows = new Map();
@@ -88,19 +87,34 @@ function openConfirm(id) {
   confirmWindows.set(id, cw);
 }
 
-let toldAboutHiding = false;
+// ---- notifications ----
+// level: 'important' = needs you (finished, failed, link expired, checksum mismatch)
+//        'info'      = nice to know (verified, link refreshed, scheduler, files moved)
+//        'always'    = safety or something you switched on yourself (shutdown countdown, clipboard offers)
+// Setting (tray → Notifications): 'all' | 'important' (default) | 'off'.
+function notify(level, title, body, onClick) {
+  if (!Notification.isSupported()) return;
+  const pref = manager?.settings.notifications ?? 'important';
+  if (level !== 'always' && (pref === 'off' || (pref === 'important' && level === 'info'))) return;
+  const n = new Notification({ title, body, icon: icon('icon.png') });
+  if (onClick) n.on('click', onClick);
+  n.show();
+}
+
+/** A one-time tip: shown once ever (remembered in settings), never again after that. */
+function tipOnce(key, title, body) {
+  const seen = manager.settings.tipsShown ?? {};
+  if (seen[key]) return;
+  manager.settings.tipsShown = { ...seen, [key]: true };
+  manager.save();
+  notify('important', title, body);
+}
+
 /** Hide a progress window; the download keeps running and stays reachable from the tray. */
 function hideProgress(pw) {
   if (!pw || pw.isDestroyed()) return;
   pw.hide();
-  if (!toldAboutHiding && Notification.isSupported()) {
-    toldAboutHiding = true;
-    new Notification({
-      title: 'Download hidden in the tray',
-      body: 'It keeps downloading. Right-click the Blitz tray icon to bring it back.',
-      icon: icon('icon.png'),
-    }).show();
-  }
+  tipOnce('hidden', 'Download hidden in the tray', 'It keeps downloading. Right-click the Blitz tray icon to bring it back.');
 }
 
 function showProgress(id) {
@@ -148,9 +162,9 @@ function runWhenDone() {
     // 60 s grace period; clicking the notification cancels it.
     const opts = { detached: true, stdio: 'ignore' };
     spawn('shutdown', ['/s', '/t', '60', '/c', 'Blitz: all downloads finished. Shutting down in 60 seconds.'], opts).unref();
-    const n = new Notification({ title: 'Shutting down in 60 seconds', body: 'All downloads finished. Click here to cancel the shutdown.', icon: icon('icon.png') });
-    n.on('click', () => spawn('shutdown', ['/a'], opts).unref());
-    n.show();
+    notify('always', 'Shutting down in 60 seconds', 'All downloads finished. Click here to cancel the shutdown.', () =>
+      spawn('shutdown', ['/a'], opts).unref(),
+    );
   } else if (action === 'sleep') {
     spawn('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], { detached: true, stdio: 'ignore' }).unref();
   }
@@ -184,11 +198,10 @@ function watchClipboard() {
     const url = downloadLinkIn(text);
     if (!url || offered.has(url) || manager.downloads.some((d) => d.url === url)) return;
     offered.add(url);
-    if (!Notification.isSupported()) return;
     let name = url;
     try { name = decodeURIComponent(path.basename(new URL(url).pathname)); } catch {}
-    const n = new Notification({ title: 'Download with Blitz?', body: `${name}\nClick to start the download.`, icon: icon('icon.png') });
-    n.on('click', () => {
+    // 'always': clipboard watching has its own on/off switch in the tray menu
+    notify('always', 'Download with Blitz?', `${name}\nClick to start the download.`, () => {
       try {
         const urls = expandPattern(url);
         const confirm = urls.length === 1 && manager.settings.askBeforeDownload !== false; // file info popup
@@ -197,7 +210,6 @@ function watchClipboard() {
         dialog.showErrorBox('Blitz', e.message);
       }
     });
-    n.show();
   }, 1000);
 }
 
@@ -277,10 +289,7 @@ function createWindow(hidden) {
     if (quitting) return;
     e.preventDefault();
     win.hide();
-    if (!toldAboutTray && Notification.isSupported()) {
-      toldAboutTray = true;
-      new Notification({ title: 'Blitz is still running', body: 'Downloads continue in the background. Right-click the tray icon to quit.', icon: icon('icon.png') }).show();
-    }
+    tipOnce('tray', 'Blitz is still running', 'Downloads continue in the background. Right-click the tray icon to quit.');
   });
 }
 
@@ -316,6 +325,22 @@ function buildTrayMenu() {
         manager.settings.askBeforeDownload = item.checked;
         manager.save();
       },
+    },
+    {
+      label: 'Notifications',
+      submenu: [
+        ['all', 'All'],
+        ['important', 'Important only (finished, failed, problems)'],
+        ['off', 'Off'],
+      ].map(([value, label]) => ({
+        label,
+        type: 'radio',
+        checked: (manager.settings.notifications ?? 'important') === value,
+        click: () => {
+          manager.settings.notifications = value;
+          manager.save();
+        },
+      })),
     },
     {
       label: 'Watch clipboard for download links',
@@ -361,28 +386,26 @@ function watchDownloads() {
       lastStatus.set(d.id, d.status);
       if (before !== d.status) changed = true;
       if (before === d.status || before === undefined && d.status !== 'downloading') continue;
-      if (d.status === 'completed' && Notification.isSupported()) {
-        const n = new Notification({ title: 'Download complete', body: `${d.filename}  (${formatBytes(d.size)})`, icon: icon('icon.png') });
-        n.on('click', () => shell.showItemInFolder(d.filePath));
-        n.show();
-      } else if (d.status === 'error' && d.linkExpired && Notification.isSupported()) {
+      if (d.status === 'completed') {
+        // Its progress window is open: you can already see it finished there.
+        const pw = progressWindows.get(d.id);
+        if (pw && !pw.isDestroyed() && pw.isVisible()) continue;
+        notify('important', 'Download complete', `${d.filename}  (${formatBytes(d.size)})`, () => shell.showItemInFolder(d.filePath));
+      } else if (d.status === 'error' && d.linkExpired) {
         // IDM's "Refresh download address", in one click: open the site, catch the next download.
         const pct = d.size ? Math.floor((d.downloaded / d.size) * 100) : null;
-        const n = new Notification({
-          title: 'Download link expired',
-          body: `${d.filename || d.url}\nClick here, then click the download button on the website again. Blitz will continue${pct ? ` from ${pct}%` : ''}.`,
-          icon: icon('icon.png'),
-        });
-        n.on('click', () => {
-          manager.waitForLink(d.id);
-          const page = d.snapshot().pageUrl || new URL(d.url).origin;
-          if (/^https?:\/\//i.test(page)) shell.openExternal(page);
-        });
-        n.show();
-      } else if (d.status === 'error' && Notification.isSupported()) {
-        const n = new Notification({ title: 'Download failed', body: `${d.filename || d.url}\n${d.error}`, icon: icon('icon.png') });
-        n.on('click', showWindow);
-        n.show();
+        notify(
+          'important',
+          'Download link expired',
+          `${d.filename || d.url}\nClick here, then click the download button on the website again. Blitz will continue${pct ? ` from ${pct}%` : ''}.`,
+          () => {
+            manager.waitForLink(d.id);
+            const page = d.snapshot().pageUrl || new URL(d.url).origin;
+            if (/^https?:\/\//i.test(page)) shell.openExternal(page);
+          },
+        );
+      } else if (d.status === 'error') {
+        notify('important', 'Download failed', `${d.filename || d.url}\n${d.error}`, showWindow);
       }
     }
 
@@ -451,12 +474,8 @@ async function moveOldDownloadFolder() {
   manager.updateSettings({ downloadDir: downloads });
   try {
     const moved = await manager.relocateBase(old, downloads);
-    if (moved && Notification.isSupported()) {
-      new Notification({
-        title: 'Downloads moved',
-        body: `Blitz now saves straight into your Downloads folder (Video, Compressed, Programs…). ${moved} item(s) were moved from ${path.basename(old)}.`,
-        icon: icon('icon.png'),
-      }).show();
+    if (moved) {
+      notify('info', 'Downloads moved', `Blitz now saves straight into your Downloads folder (Video, Compressed, Programs…). ${moved} item(s) were moved from ${path.basename(old)}.`);
     }
   } catch (e) {
     dialog.showErrorBox('Blitz', `Some files could not be moved from ${old}:\n${e.message}`);
@@ -527,47 +546,34 @@ async function main() {
   manager.on('needs-confirm', (d) => openConfirm(d.id));
   manager.on('confirmed', (d, action) => {
     if (action === 'start' && d.status !== 'completed' && manager.settings.showProgress !== false) openProgress(d.id);
-    if (action === 'later' && !manager.settings.schedule.enabled && Notification.isSupported()) {
-      const n = new Notification({
-        title: 'Saved for later',
-        body: `${d.filename || 'The download'} keeps what it has so far. Turn on the Scheduler (main window) to choose when it continues, or press Start now.`,
-        icon: icon('icon.png'),
-      });
-      n.on('click', showWindow);
-      n.show();
+    if (action === 'later' && !manager.settings.schedule.enabled) {
+      notify(
+        'info',
+        'Saved for later',
+        `${d.filename || 'The download'} keeps what it has so far. Turn on the Scheduler (main window) to choose when it continues, or press Start now.`,
+        showWindow,
+      );
     }
   });
   manager.on('refreshed', (d) => {
-    if (!Notification.isSupported()) return;
     const pct = d.size ? Math.floor((d.downloaded / d.size) * 100) : null;
-    new Notification({
-      title: 'Download link refreshed',
-      body: `${d.filename || d.url}\nSame file confirmed. Continuing${pct ? ` from ${pct}%` : ''}.`,
-      icon: icon('icon.png'),
-    }).show();
+    notify('info', 'Download link refreshed', `${d.filename || d.url}\nSame file confirmed. Continuing${pct ? ` from ${pct}%` : ''}.`);
   });
   manager.on('verified', (d) => {
-    if (!Notification.isSupported()) return;
-    const ok = d.verify?.state === 'ok';
-    const n = new Notification({
-      title: ok ? 'File verified' : 'Checksum does not match',
-      body: ok
-        ? `${d.filename} matches its ${d.checksum.algo.toUpperCase()} checksum.`
-        : `${d.filename} may be corrupted or not the file the site published. Consider downloading it again.`,
-      icon: icon('icon.png'),
-    });
-    n.on('click', showWindow);
-    n.show();
+    if (d.verify?.state === 'ok') {
+      notify('info', 'File verified', `${d.filename} matches its ${d.checksum.algo.toUpperCase()} checksum.`);
+    } else {
+      notify('important', 'Checksum does not match', `${d.filename} may be corrupted or not the file the site published. Consider downloading it again.`, showWindow);
+    }
   });
   manager.on('schedule', (action) => {
-    if (!Notification.isSupported()) return;
     const n = manager.downloads.filter((d) => (action === 'start' ? d.scheduled && d.status !== 'completed' : d.status === 'scheduled')).length;
     if (!n) return;
-    new Notification({
-      title: action === 'start' ? 'Scheduler started downloads' : 'Scheduler paused downloads',
-      body: action === 'start' ? `${n} scheduled download(s) are starting.` : `${n} download(s) will continue at the next scheduled time.`,
-      icon: icon('icon.png'),
-    }).show();
+    notify(
+      'info',
+      action === 'start' ? 'Scheduler started downloads' : 'Scheduler paused downloads',
+      action === 'start' ? `${n} scheduled download(s) are starting.` : `${n} download(s) will continue at the next scheduled time.`,
+    );
   });
   manager.on('idle', (d) => { if (d.status === 'completed' && whenDone !== 'none') runWhenDone(); });
 
