@@ -1,6 +1,6 @@
 import { mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { BaseDownload, DEAD_LINK, baseHeaders, linkError } from './downloader.js';
+import { BaseDownload, baseHeaders, httpError } from './downloader.js';
 import { PART_EXT, sanitizeFilename, uniquePath } from './util.js';
 import { probeStreams, runFfmpeg } from './ffmpeg.js';
 
@@ -49,7 +49,7 @@ export class DashDownload extends BaseDownload {
 
   async _checkManifest() {
     const res = await fetch(this.url, { headers: baseHeaders(this.headers), signal: this._abort.signal });
-    if (!res.ok) throw DEAD_LINK.has(res.status) ? linkError(res.status) : new Error(`Server responded HTTP ${res.status}`);
+    if (!res.ok) throw await httpError(res, 'the video manifest');
     const xml = await res.text();
     if (!/<MPD[\s>]/i.test(xml)) throw new Error('This link is not a DASH video manifest');
     if (/<ContentProtection/i.test(xml)) throw new Error('This video is copy-protected (DRM) and cannot be downloaded.');

@@ -137,6 +137,19 @@ export class DownloadManager extends EventEmitter {
     return clean;
   }
 
+  /** Keep only http(s) URL -> playlist text pairs, at most 4 MB in total. */
+  static cleanPlaylists(playlists) {
+    if (!playlists || typeof playlists !== 'object') return null;
+    const out = {};
+    let total = 0;
+    for (const [u, text] of Object.entries(playlists)) {
+      if (!/^https?:\/\//i.test(u) || typeof text !== 'string') continue;
+      if ((total += text.length) > 4_000_000) break;
+      out[u] = text;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   // ---- "Download File Info" popup answers ----
 
   /**
@@ -221,13 +234,14 @@ export class DownloadManager extends EventEmitter {
     }
   }
 
-  add({ url, dir, connections, filename, headers, kind, speedLimit, onComplete, later, checksum, quality, confirm }) {
+  add({ url, dir, connections, filename, headers, kind, speedLimit, onComplete, later, checksum, quality, confirm, playlists }) {
     const href = DownloadManager.parseUrl(url);
     const parsed = new URL(href);
     const cleanHeaders = DownloadManager.cleanHeaders(headers);
     const d = create({
       kind: kindOf(kind, parsed.href),
       quality: Number(quality) || null, // stream quality wanted, e.g. 1080
+      playlists: DownloadManager.cleanPlaylists(playlists), // the player's own copies (single-use playlist links)
       url: parsed.href,
       dir: dir || this.settings.downloadDir,
       connections: connections || this.settings.connections,

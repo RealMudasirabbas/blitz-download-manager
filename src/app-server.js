@@ -31,7 +31,7 @@ function readJson(req) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 1_000_000) {
+      if (size > 6_000_000) { // room for the playlists the extension passes along
         reject(new Error('Body too large'));
         req.destroy();
       } else chunks.push(c);
@@ -123,7 +123,7 @@ export function startServer({
         for (const u of urls) {
           try {
             const { dir, connections, headers, kind, speedLimit, onComplete, later, quality } = body;
-            const extra = single ? { filename: body.filename, checksum: body.checksum, confirm } : {};
+            const extra = single ? { filename: body.filename, checksum: body.checksum, confirm, playlists: body.playlists } : {};
             added.push(
               manager.add({ url: u, dir, connections, headers, kind, speedLimit, onComplete, later: !!later, quality, ...extra }).snapshot(),
             );

@@ -1,6 +1,6 @@
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { BaseDownload, MAX_RETRIES, IDLE_TIMEOUT, DEAD_LINK, baseHeaders, linkError, sleep } from './downloader.js';
+import { BaseDownload, MAX_RETRIES, IDLE_TIMEOUT, baseHeaders, httpError, sleep } from './downloader.js';
 import { PART_EXT, exists, sanitizeFilename, uniquePath } from './util.js';
 import { muxAudioVideo } from './ffmpeg.js';
 
@@ -86,6 +86,7 @@ export class HlsDownload extends BaseDownload {
     super(o);
     this.kind = 'hls';
     this.quality = o.quality ?? null; // wanted height, e.g. 1080; null = best
+    this.playlists = o.playlists ?? null; // { url: text } as the site's player received them (from the extension)
     this.hls = o.hls ?? null; // { variant, tracks: [{ name, segments, init, next, bytes, initDone }] }
     if (this.hls && !this.hls.tracks) {
       // saved by an older version: one track stored inline
@@ -104,12 +105,18 @@ export class HlsDownload extends BaseDownload {
     return this._active;
   }
 
+  /**
+   * A playlist's text. If the browser extension passed the copy the site's player received, use it:
+   * some hosts allow each playlist address to be loaded only once (by the player).
+   */
   async _fetchText(url) {
-    return (await this._fetchBuf(url, false)).toString('utf8');
+    const known = this.playlists?.[url];
+    if (typeof known === 'string' && known.trimStart().startsWith('#EXTM3U')) return known;
+    return (await this._fetchBuf(url, false, 'the playlist')).toString('utf8');
   }
 
-  /** Fetch a whole resource into memory with retries and an idle timeout. */
-  async _fetchBuf(url, count = true) {
+  /** Fetch a whole resource into memory with retries and an idle timeout. `what` names it in errors. */
+  async _fetchBuf(url, count = true, what = '') {
     const main = this._abort.signal;
     let failures = 0;
     for (;;) {
@@ -123,11 +130,7 @@ export class HlsDownload extends BaseDownload {
       if (count) this._active++;
       try {
         const res = await fetch(url, { headers: baseHeaders(this.headers), signal: AbortSignal.any([main, idle.signal]) });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          if (DEAD_LINK.has(res.status)) throw linkError(res.status);
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok) throw await httpError(res, what);
         const chunks = [];
         const reader = res.body.getReader();
         for (;;) {
@@ -143,6 +146,7 @@ export class HlsDownload extends BaseDownload {
         return Buffer.concat(chunks);
       } catch (err) {
         if (main.aborted) throw err;
+        if (err.fatal) throw err; // e.g. a bot check: retrying can't help
         if (++failures > (err.linkExpired ? 1 : MAX_RETRIES)) throw err; // a dead link needs a fresh one
         await sleep(Math.min(1000 * 2 ** (failures - 1), 15_000), main);
       } finally {
@@ -247,7 +251,7 @@ export class HlsDownload extends BaseDownload {
         t.bytes += buf.length;
       };
       if (t.init && !t.initDone) {
-        await write(await this._fetchBuf(t.init));
+        await write(await this._fetchBuf(t.init, true, `the ${t.name} start piece`));
         t.initDone = true;
       }
       const inflight = new Map();
@@ -255,7 +259,8 @@ export class HlsDownload extends BaseDownload {
       try {
         while (t.next < t.segments.length) {
           while (nextFetch < t.segments.length && nextFetch - t.next < this.connections) {
-            const p = this._fetchBuf(t.segments[nextFetch]);
+            const what = `${t.name === 'audio' ? 'audio ' : ''}part ${nextFetch + 1} of ${t.segments.length}`;
+            const p = this._fetchBuf(t.segments[nextFetch], true, what);
             p.catch(() => {});
             inflight.set(nextFetch++, p);
           }

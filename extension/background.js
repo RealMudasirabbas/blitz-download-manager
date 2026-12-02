@@ -12,13 +12,32 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-async function sendToBlitz(url, referrer, extra = {}) {
+/**
+ * Cookies the browser would send to `url`. Players embedded from another site keep their cookies
+ * "partitioned" (stored per top-level site), so those are included for the tab's site too.
+ */
+async function cookiesFor(url, tabUrl) {
+  const jar = new Map();
+  try {
+    for (const c of await chrome.cookies.getAll({ url })) jar.set(c.name, c.value);
+  } catch {}
+  try {
+    const tabHost = tabUrl ? new URL(tabUrl).hostname : '';
+    for (const c of await chrome.cookies.getAll({ url, partitionKey: {} })) {
+      const site = c.partitionKey?.topLevelSite;
+      if (!site) continue;
+      const siteHost = new URL(site).hostname;
+      if (tabHost === siteHost || tabHost.endsWith('.' + siteHost)) jar.set(c.name, c.value); // this tab's partition
+    }
+  } catch {} // older Chrome without partitioned-cookie support
+  return [...jar].map(([n, v]) => `${n}=${v}`).join('; ');
+}
+
+async function sendToBlitz(url, referrer, extra = {}, tabUrl = referrer) {
   if (!/^https?:/i.test(url)) return { ok: false, error: 'Not a web link' };
   const headers = {};
-  try {
-    const cookies = await chrome.cookies.getAll({ url });
-    if (cookies.length) headers.Cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-  } catch {}
+  const cookie = await cookiesFor(url, tabUrl);
+  if (cookie) headers.Cookie = cookie;
   if (referrer) {
     headers.Referer = referrer;
     try { headers.Origin = new URL(referrer).origin; } catch {}
@@ -366,8 +385,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     // Streams have no file name of their own: use the page title plus the chosen quality.
     const stream = item.kind === 'hls' || item.kind === 'dash';
     if (stream && title) extra.filename = /^(Video|Video \(best quality\))$/.test(item.label || 'Video') ? title : `${title} ${item.label.split(' ')[0]}`;
-    // Referer: the frame whose player loaded it (embedded video hosts check this), else the page.
-    sendToBlitz(item.url, item.referer || sender.url || sender.tab?.url, extra).then(reply);
+    // Pass along the playlists exactly as the site's player received them: some hosts allow each
+    // playlist address to be loaded only once, so Blitz shouldn't need to load them again.
+    getMedia(tabId)
+      .then((list) => {
+        if (!stream) return;
+        const playlists = {};
+        let total = 0;
+        for (const it of list) {
+          if (!it.text || (total += it.text.length) > 3_000_000) continue;
+          playlists[it.url] = it.text;
+        }
+        if (Object.keys(playlists).length) extra.playlists = playlists;
+      })
+      .catch(() => {})
+      // Referer: the frame whose player loaded it (embedded video hosts check this), else the page.
+      .then(() => sendToBlitz(item.url, item.referer || sender.url || sender.tab?.url, extra, sender.tab?.url))
+      .then(reply);
     return true;
   }
   if (msg.type === 'blitz-playlist') {

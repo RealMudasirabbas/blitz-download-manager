@@ -50,15 +50,30 @@ export function baseHeaders(extra) {
 export const DEAD_LINK = new Set([401, 403, 404, 410]);
 
 /** An error that retrying can't fix. */
-const fatal = (message) => Object.assign(new Error(message), { fatal: true });
+export const fatal = (message) => Object.assign(new Error(message), { fatal: true });
 
 /** An error for a link that has expired or been refused: it can be fixed with "Refresh link". */
-export function linkError(status) {
+export function linkError(status, what = '') {
   const e = new Error(
-    `The download link has expired or was refused (HTTP ${status}). Use "Refresh link" to get a new link and continue from where it stopped.`,
+    `The server refused ${what || 'the download link'} (HTTP ${status}): the link has expired or needs the website's login. Use "Refresh link" to get a new link and continue from where it stopped.`,
   );
   e.linkExpired = true;
   return e;
+}
+
+/**
+ * Turn a failed HTTP response into a clear error. `what` says which request it was
+ * ("the playlist", "part 37 of 412"), so the message explains where it went wrong.
+ */
+export async function httpError(res, what = '') {
+  const server = res.headers.get('server') ?? '';
+  // Bot checks (e.g. Cloudflare's "Just a moment…") block every program that isn't a browser.
+  // A new link can't fix that, and Blitz doesn't try to get around it.
+  const botCheck = res.headers.get('cf-mitigated') === 'challenge' || (/cloudflare/i.test(server) && [403, 503].includes(res.status) && /just a moment|challenge/i.test(await res.text().catch(() => '')));
+  await res.body?.cancel().catch(() => {});
+  if (botCheck) return fatal('This video host uses a bot check (Cloudflare) that blocks download programs, so Blitz cannot download from it.');
+  if (DEAD_LINK.has(res.status)) return linkError(res.status, what);
+  return new Error(`Server responded HTTP ${res.status}${what ? ` for ${what}` : ''}`);
 }
 
 /** What identifies this exact version of the file on the server (sent back as If-Range on resume). */
@@ -75,11 +90,7 @@ export async function probe(url, headers = {}, signal) {
     await res.body?.cancel().catch(() => {});
     res = await fetch(url, { headers: baseHeaders(headers), signal });
   }
-  if (!res.ok) {
-    await res.body?.cancel().catch(() => {});
-    if (DEAD_LINK.has(res.status)) throw linkError(res.status);
-    throw new Error(`Server responded HTTP ${res.status}`);
-  }
+  if (!res.ok) throw await httpError(res);
   let size = null;
   let resumable = false;
   if (res.status === 206) {
@@ -551,11 +562,7 @@ export class Download extends BaseDownload {
           if (v) headers['If-Range'] = v.etag ?? v.lastModified;
         }
         const res = await fetch(this.url, { headers, signal: AbortSignal.any([main, idle.signal]) });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          if (DEAD_LINK.has(res.status)) throw linkError(res.status);
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok) throw await httpError(res);
         if (this.resumable) {
           if (res.status !== 206) {
             await res.body?.cancel().catch(() => {});
