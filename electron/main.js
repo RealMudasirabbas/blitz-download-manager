@@ -439,6 +439,30 @@ function migrateFromFastDL() {
   app.setLoginItemSettings({ openAtLogin: false, name: 'com.fastdl.app' });
 }
 
+/**
+ * One-time move from the old layout (Downloads\FastDL\<type> or Downloads\Blitz\<type>) to the
+ * IDM-style one (Downloads\<type>). Runs before the queue starts, so nothing is being written.
+ */
+async function moveOldDownloadFolder() {
+  const downloads = app.getPath('downloads');
+  const current = path.resolve(manager.settings.downloadDir).toLowerCase();
+  const old = ['FastDL', 'Blitz'].map((n) => path.join(downloads, n)).find((p) => p.toLowerCase() === current);
+  if (!old) return; // the user picked their own folder: leave it alone
+  manager.updateSettings({ downloadDir: downloads });
+  try {
+    const moved = await manager.relocateBase(old, downloads);
+    if (moved && Notification.isSupported()) {
+      new Notification({
+        title: 'Downloads moved',
+        body: `Blitz now saves straight into your Downloads folder (Video, Compressed, Programs…). ${moved} item(s) were moved from ${path.basename(old)}.`,
+        icon: icon('icon.png'),
+      }).show();
+    }
+  } catch (e) {
+    dialog.showErrorBox('Blitz', `Some files could not be moved from ${old}:\n${e.message}`);
+  }
+}
+
 async function main() {
   app.setAppUserModelId('com.blitz.app');
   await app.whenReady();
@@ -446,9 +470,12 @@ async function main() {
 
   manager = new DownloadManager({
     dataFile: path.join(app.getPath('userData'), 'state.json'),
-    defaults: { downloadDir: path.join(app.getPath('downloads'), 'Blitz'), maxConcurrent: 3, connections: 8 },
+    // Like IDM: straight into Downloads, sorted into Downloads\Video, Downloads\Compressed, ...
+    defaults: { downloadDir: app.getPath('downloads'), maxConcurrent: 3, connections: 8 },
   });
-  await manager.init();
+  await manager.init({ startQueue: false });
+  await moveOldDownloadFolder();
+  manager.startQueue();
 
   try {
     await startServer({

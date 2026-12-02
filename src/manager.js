@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, unlink, readdir, rmdir, stat, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Download } from './downloader.js';
 import { HlsDownload, isHlsUrl } from './hls.js';
@@ -7,7 +7,7 @@ import { DashDownload, isDashUrl } from './dash.js';
 import { RateLimiter } from './limiter.js';
 import { normalizeSchedule, scheduleAction } from './scheduler.js';
 import { parseChecksum } from './checksum.js';
-import { PART_EXT } from './util.js';
+import { PART_EXT, uniquePath } from './util.js';
 
 const ALLOWED_HEADERS = ['cookie', 'referer', 'user-agent', 'origin'];
 const ON_COMPLETE = ['none', 'open', 'folder'];
@@ -31,7 +31,8 @@ export class DownloadManager extends EventEmitter {
     this._saving = Promise.resolve();
   }
 
-  async init() {
+  /** Load saved state and start. `startQueue: false` holds the queue (e.g. to move files first). */
+  async init({ startQueue = true } = {}) {
     try {
       const data = JSON.parse(await readFile(this.dataFile, 'utf8'));
       Object.assign(this.settings, data.settings);
@@ -52,8 +53,73 @@ export class DownloadManager extends EventEmitter {
     this._autosave.unref();
     this._scheduler = setInterval(() => this.checkSchedule(), 15_000);
     this._scheduler.unref();
+    this._holding = !startQueue;
+    if (startQueue) this.startQueue();
+  }
+
+  /** Start (or release a held) queue. */
+  startQueue() {
+    this._holding = false;
     this.checkSchedule();
     this.pump();
+  }
+
+  /**
+   * Move everything Blitz saved under `oldBase` to the same place under `newBase`
+   * (e.g. Downloads\FastDL\Video\x.mkv -> Downloads\Video\x.mkv): finished files, partial
+   * downloads (progress kept), and any other files left there. Then removes the emptied folders.
+   * Call it before the queue starts, while nothing is downloading.
+   */
+  async relocateBase(oldBase, newBase) {
+    oldBase = path.resolve(oldBase);
+    newBase = path.resolve(newBase);
+    const under = (p) => !!p && path.resolve(p).toLowerCase().startsWith(oldBase.toLowerCase() + path.sep);
+    const mapped = (p) => path.join(newBase, path.relative(oldBase, path.resolve(p)));
+    let moved = 0;
+    for (const d of this.downloads) {
+      if (d.status === 'downloading') continue; // never move a file that's being written
+      if (d.filePath && under(d.filePath)) {
+        const status = d.status;
+        await d.moveTo(mapped(path.dirname(d.filePath)), d.filename);
+        if (d.status !== status) d.status = status; // moving must not change queued/paused/etc.
+        moved++;
+      }
+      if (under(d.dir) || path.resolve(d.dir).toLowerCase() === oldBase.toLowerCase()) d.dir = mapped(d.dir);
+    }
+    // Anything else left in the old folder (files not in the list) goes along too.
+    const walk = async (dir) => {
+      let entries = [];
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          await walk(p);
+          await rmdir(p).catch(() => {}); // only succeeds when empty
+        } else {
+          const target = await uniquePath(path.dirname(mapped(p)), e.name);
+          await mkdir(path.dirname(target), { recursive: true });
+          try {
+            await rename(p, target);
+          } catch (err) {
+            if (err.code !== 'EXDEV') throw err;
+            await copyFile(p, target);
+            await unlink(p);
+          }
+          moved++;
+        }
+      }
+    };
+    if (await stat(oldBase).catch(() => null)) {
+      await walk(oldBase);
+      await rmdir(oldBase).catch(() => {});
+    }
+    this.save();
+    this.emit('update');
+    return moved;
   }
 
   /** Run the scheduler once (called on a timer; `now` is injectable for tests). */
@@ -266,7 +332,7 @@ export class DownloadManager extends EventEmitter {
 
   /** Start queued downloads until the concurrency limit is reached. */
   pump() {
-    if (this._stopping) return;
+    if (this._stopping || this._holding) return;
     let active = this.downloads.filter((d) => d.status === 'downloading').length;
     for (const d of this.downloads) {
       if (active >= this.settings.maxConcurrent) break;

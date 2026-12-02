@@ -11,7 +11,7 @@ const PORT = Number(process.env.PORT) || 9615;
 
 const manager = new DownloadManager({
   dataFile: path.join(ROOT, 'data', 'state.json'),
-  defaults: { downloadDir: path.join(os.homedir(), 'Downloads', 'Blitz'), maxConcurrent: 3, connections: 8 },
+  defaults: { downloadDir: path.join(os.homedir(), 'Downloads'), maxConcurrent: 3, connections: 8 },
 });
 await manager.init();
 
