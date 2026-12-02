@@ -55,6 +55,39 @@ function openProgress(id) {
   progressWindows.set(id, pw);
 }
 
+// ---- "Download File Info" popup (IDM-style), shown while the download already runs ----
+const confirmWindows = new Map();
+function openConfirm(id) {
+  const existing = confirmWindows.get(id);
+  if (existing && !existing.isDestroyed()) {
+    existing.show();
+    existing.focus();
+    return;
+  }
+  const cw = new BrowserWindow({
+    width: 600,
+    height: 400,
+    useContentSize: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    alwaysOnTop: true, // pops up over the browser, like IDM
+    title: 'Download File Info',
+    icon: icon('icon.png'),
+    autoHideMenuBar: true,
+    backgroundColor: '#12151b',
+    webPreferences: { preload: path.join(ROOT, 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true },
+  });
+  cw.removeMenu();
+  cw.loadURL(`${APP_URL}/confirm.html?id=${encodeURIComponent(id)}`);
+  cw.on('closed', () => {
+    confirmWindows.delete(id);
+    // Closed with the X without answering: same as Cancel (IDM does the same).
+    if (manager.get(id)?.awaitingConfirm) manager.confirm(id, { action: 'cancel' }).catch(() => {});
+  });
+  confirmWindows.set(id, cw);
+}
+
 let toldAboutHiding = false;
 /** Hide a progress window; the download keeps running and stays reachable from the tray. */
 function hideProgress(pw) {
@@ -157,7 +190,9 @@ function watchClipboard() {
     const n = new Notification({ title: 'Download with Blitz?', body: `${name}\nClick to start the download.`, icon: icon('icon.png') });
     n.on('click', () => {
       try {
-        for (const u of expandPattern(url)) manager.add({ url: u });
+        const urls = expandPattern(url);
+        const confirm = urls.length === 1 && manager.settings.askBeforeDownload !== false; // file info popup
+        for (const u of urls) manager.add({ url: u, confirm });
       } catch (e) {
         dialog.showErrorBox('Blitz', e.message);
       }
@@ -272,6 +307,15 @@ function buildTrayMenu() {
         ['sleep', 'Put the computer to sleep'],
         ['shutdown', 'Shut down the computer'],
       ].map(([value, label]) => ({ label, type: 'radio', checked: whenDone === value, click: () => { whenDone = value; } })),
+    },
+    {
+      label: 'Ask before downloading (file info popup)',
+      type: 'checkbox',
+      checked: manager.settings.askBeforeDownload !== false,
+      click: (item) => {
+        manager.settings.askBeforeDownload = item.checked;
+        manager.save();
+      },
     },
     {
       label: 'Watch clipboard for download links',
@@ -413,6 +457,7 @@ async function main() {
       openFile: (p) => shell.openPath(p),
       showInFolder: (p) => shell.showItemInFolder(p),
       openUrl: (u) => shell.openExternal(u),
+      askBeforeDownload: () => manager.settings.askBeforeDownload !== false,
     });
   } catch (e) {
     dialog.showErrorBox(
@@ -448,7 +493,22 @@ async function main() {
   // Like IDM: a progress window pops up for each download you start in this session.
   ipcMain.on('hide-progress', (e) => hideProgress(BrowserWindow.fromWebContents(e.sender)));
   manager.on('started', (d) => {
+    // While the file info popup is open the download runs quietly: no progress window yet.
+    if (d.awaitingConfirm) return;
     if (d.createdAt >= appStart && manager.settings.showProgress !== false) openProgress(d.id);
+  });
+  manager.on('needs-confirm', (d) => openConfirm(d.id));
+  manager.on('confirmed', (d, action) => {
+    if (action === 'start' && d.status !== 'completed' && manager.settings.showProgress !== false) openProgress(d.id);
+    if (action === 'later' && !manager.settings.schedule.enabled && Notification.isSupported()) {
+      const n = new Notification({
+        title: 'Saved for later',
+        body: `${d.filename || 'The download'} keeps what it has so far. Turn on the Scheduler (main window) to choose when it continues, or press Start now.`,
+        icon: icon('icon.png'),
+      });
+      n.on('click', showWindow);
+      n.show();
+    }
   });
   manager.on('refreshed', (d) => {
     if (!Notification.isSupported()) return;
@@ -487,6 +547,8 @@ async function main() {
   createWindow(process.argv.includes('--hidden'));
   watchDownloads();
   watchClipboard();
+  // Popups that were open when Blitz last closed: ask again.
+  for (const d of manager.downloads) if (d.awaitingConfirm) openConfirm(d.id);
 
   // Links passed on the command line, e.g. Blitz.exe https://example.com/file.zip
   for (const url of findUrls(process.argv.slice(1).join(' '))) {

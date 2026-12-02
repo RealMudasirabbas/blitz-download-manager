@@ -225,6 +225,10 @@ export class HlsDownload extends BaseDownload {
     return this.filePath + (track.name === 'video' ? '' : `.${track.name}`) + PART_EXT;
   }
 
+  _partFiles() {
+    return this.filePath && this.hls ? this.hls.tracks.map((t) => this._partFor(t)) : super._partFiles();
+  }
+
   /** Download one track's segments into its own part file, several at a time, written in order. */
   async _downloadTrack(t) {
     const part = this._partFor(t);

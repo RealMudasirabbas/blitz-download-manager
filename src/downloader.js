@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { open, mkdir, rename } from 'node:fs/promises';
+import { open, mkdir, rename, copyFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PART_EXT, exists, filenameFromResponse, sanitizeFilename, uniquePath } from './util.js';
@@ -132,6 +132,7 @@ export class BaseDownload extends EventEmitter {
     this.checksum = o.checksum ?? null; // expected { algo, value }, checked after the download
     this.verify = o.verify ?? null; // { state: 'checking' | 'ok' | 'mismatch', actual }
     this.linkExpired = o.linkExpired ?? false; // stopped because the link died: "Refresh link" fixes it
+    this.awaitingConfirm = o.awaitingConfirm ?? false; // the "Download File Info" popup is open (already downloading)
     this.reservedPaths = o.reservedPaths ?? (() => new Set());
     this.globalLimiter = o.globalLimiter ?? null;
     this.limiter = new RateLimiter(this.speedLimit);
@@ -236,6 +237,50 @@ export class BaseDownload extends EventEmitter {
   /** Check a new link and take what's needed from it. Throws if it's not the same file. */
   async _adoptLink() {}
 
+  /** Files on disk that hold this download's progress (moved along when the user picks another place). */
+  _partFiles() {
+    return this.filePath ? [this.filePath + PART_EXT] : [];
+  }
+
+  /**
+   * Save the download under another folder and/or name, keeping everything downloaded so far:
+   * the partial file(s), or the finished file, are moved. The caller resumes it afterwards.
+   */
+  async moveTo(dir, filename) {
+    const name = sanitizeFilename(filename || this.filename || 'download');
+    dir = path.resolve(dir || (this.filePath ? path.dirname(this.filePath) : this.dir));
+    this.autoSort = false; // the user chose the place: don't add a category folder
+    if (!this.filePath) {
+      // Name not known yet (still asking the server): just set where it should go.
+      this.dir = dir;
+      this.filename = name;
+      this.emit('change', this);
+      return;
+    }
+    if (path.join(dir, name).toLowerCase() === this.filePath.toLowerCase()) return;
+    await this.pause(); // closes the file so it can be moved
+    await mkdir(dir, { recursive: true });
+    const target = await uniquePath(dir, name, this.reservedPaths());
+    const moves =
+      this.status === 'completed'
+        ? [[this.filePath, target]]
+        : this._partFiles().map((p) => [p, target + p.slice(this.filePath.length)]);
+    for (const [from, to] of moves) {
+      if (!(await exists(from))) continue;
+      try {
+        await rename(from, to);
+      } catch (e) {
+        if (e.code !== 'EXDEV') throw e;
+        await copyFile(from, to); // another drive: copy, then remove the original
+        await unlink(from);
+      }
+    }
+    this.filePath = target;
+    this.filename = path.basename(target);
+    this.dir = dir;
+    this.emit('change', this);
+  }
+
   /** Hash the finished file and compare it with the expected checksum. Emits 'verified'. */
   async verifyChecksum(checksum = this.checksum) {
     if (!checksum || this.status !== 'completed') return null;
@@ -309,6 +354,7 @@ export class BaseDownload extends EventEmitter {
       checksum: this.checksum,
       verify: this.verify,
       linkExpired: this.linkExpired,
+      awaitingConfirm: this.awaitingConfirm,
     };
   }
 

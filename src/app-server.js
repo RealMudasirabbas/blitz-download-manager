@@ -57,6 +57,7 @@ export function startServer({
   openFile = (p) => osOpen(p),
   showInFolder = (p) => osOpen(p, true),
   openUrl = (u) => osOpen(u), // opens a web page in the default browser
+  askBeforeDownload = () => false, // desktop app: show the "Download File Info" popup for browser links
 }) {
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const selfOrigins = new Set([...allowedHosts].map((h) => `http://${h}`));
@@ -115,11 +116,14 @@ export function startServer({
           if (refreshed) return json(res, 200, { added: [], refreshed: refreshed.snapshot(), errors });
         }
         if (body.checksum && !single) errors.push('A checksum can only be used with a single link; it was ignored.');
+        // Links from the browser (one at a time) get the file info popup; the Add dialog already
+        // asked for everything, so it skips it.
+        const confirm = single && EXT_ORIGIN.test(req.headers.origin ?? '') && askBeforeDownload();
         const added = [];
         for (const u of urls) {
           try {
             const { dir, connections, headers, kind, speedLimit, onComplete, later, quality } = body;
-            const extra = single ? { filename: body.filename, checksum: body.checksum } : {};
+            const extra = single ? { filename: body.filename, checksum: body.checksum, confirm } : {};
             added.push(
               manager.add({ url: u, dir, connections, headers, kind, speedLimit, onComplete, later: !!later, quality, ...extra }).snapshot(),
             );
@@ -141,7 +145,17 @@ export function startServer({
         else if (action === 'open' && d.status === 'completed') openFile(d.filePath);
         else if (action === 'open-folder') d.status === 'completed' ? showInFolder(d.filePath) : openFile(d.dir);
         else if (action === 'options') return json(res, 200, manager.setOptions(id, await readJson(req)).snapshot());
-        else if (action === 'refresh') {
+        else if (action === 'confirm') {
+          // answer from the "Download File Info" popup: { action: start|later|cancel, dir?, filename? }
+          const b = await readJson(req);
+          if (!['start', 'later', 'cancel'].includes(b.action)) return json(res, 400, { error: 'Unknown answer' });
+          try {
+            const out = await manager.confirm(id, b);
+            return json(res, 200, out ? out.snapshot() : { ok: true });
+          } catch (e) {
+            return json(res, 400, { error: e.message });
+          }
+        } else if (action === 'refresh') {
           // { url } = use this new link now; { open: true } = open the website and catch the next
           // matching download; { cancel: true } = stop waiting.
           const b = await readJson(req);

@@ -73,6 +73,7 @@ function makeRow(d) {
 function statusText(d) {
   if (d.phase === 'joining') return 'Joining video + audio…';
   if (d.waitingForLink) return 'Waiting for new link…';
+  if (d.awaitingConfirm && d.status !== 'completed') return 'Waiting for your OK (downloading)';
   if (d.status === 'error' && d.linkExpired) return 'Link expired';
   if (d.status === 'downloading') return d.activeConnections ? `Downloading (${d.activeConnections})` : 'Connecting…';
   if (d.status === 'completed' && d.verify) {
@@ -392,6 +393,7 @@ $('#btn-settings').onclick = async () => {
   formSet.connections.value = s.connections;
   formSet.speedLimit.value = s.speedLimit ? Math.round(s.speedLimit / 1024) : '';
   formSet.sortByType.checked = s.sortByType !== false;
+  formSet.askBeforeDownload.checked = s.askBeforeDownload !== false;
   dlgSet.showModal();
 };
 dlgSet.addEventListener('close', () => {
@@ -402,6 +404,7 @@ dlgSet.addEventListener('close', () => {
     connections: Number(formSet.connections.value),
     speedLimit: (Number(formSet.speedLimit.value) || 0) * 1024,
     sortByType: formSet.sortByType.checked,
+    askBeforeDownload: formSet.askBeforeDownload.checked,
   }));
 });
 

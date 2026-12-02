@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Download File Info</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="icon.png" />
+  <style>
+    body { display: block; padding: 16px 18px; font-size: 13px; overflow: hidden; }
+    .head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+    .ext {
+      flex: none; width: 46px; height: 46px; border-radius: 9px; display: grid; place-items: center;
+      font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent);
+    }
+    .title { font-weight: 600; font-size: 14px; word-break: break-all; }
+    .sub { color: var(--muted); margin-top: 2px; }
+    form { display: grid; grid-template-columns: 90px 1fr; gap: 9px 10px; align-items: center; }
+    form label { color: var(--muted); }
+    input, select {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; width: 100%; min-width: 0;
+    }
+    input[readonly] { color: var(--muted); }
+    .with-btn { display: flex; gap: 6px; }
+    .with-btn button { flex: none; }
+    .bg { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; color: var(--muted); margin-top: 4px; }
+    .bg .bar { flex: 1; height: 6px; }
+    .actions { display: flex; gap: 8px; margin-top: 16px; align-items: center; }
+    .actions .grow { flex: 1; }
+    .check { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+    .check input { width: auto; }
+    .error { grid-column: 1 / -1; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="ext" id="ext">FILE</div>
+    <div>
+      <div class="title" id="title">Getting file info…</div>
+      <div class="sub" id="sub"></div>
+    </div>
+  </div>
+
+  <form id="form">
+    <label for="url">Address</label>
+    <input id="url" readonly />
+
+    <label for="cat">Category</label>
+    <select id="cat">
+      <option>Video</option><option>Music</option><option>Documents</option><option>Compressed</option>
+      <option>Programs</option><option>Images</option><option>Other</option>
+    </select>
+
+    <label for="name">Save as</label>
+    <input id="name" spellcheck="false" />
+
+    <label for="dir">Folder</label>
+    <span class="with-btn"><input id="dir" spellcheck="false" /><button type="button" id="browse" class="hidden">Browse…</button></span>
+
+    <div class="bg" id="bg">
+      <span id="bg-text">Starting in the background…</span>
+      <div class="bar"><div></div></div>
+    </div>
+    <p class="error" id="error"></p>
+  </form>
+
+  <div class="actions">
+    <label class="check"><input type="checkbox" id="noask" /> Don't ask again</label>
+    <span class="grow"></span>
+    <button id="later" title="Keep what's downloaded and finish it at the Scheduler's time">Download Later</button>
+    <button id="cancel">Cancel</button>
+    <button id="start" class="primary">Start Download</button>
+  </div>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const id = new URLSearchParams(location.search).get('id');
+    let d = null;
+    let settings = null;
+    const edited = { name: false, dir: false };
+    let answered = false;
+
+    const fmtBytes = (n) => {
+      if (n == null) return 'size unknown';
+      const u = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return `${n.toFixed(i === 0 ? 0 : i < 3 ? 1 : 2)} ${u[i]}`;
+    };
+    const sep = () => (settings?.downloadDir.includes('\\') ? '\\' : '/');
+    const join = (a, b) => a.replace(/[\\/]+$/, '') + sep() + b;
+    const api = (path, body) =>
+      fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        return data;
+      });
+
+    function folderFor(category) {
+      return settings.sortByType !== false ? join(settings.downloadDir, category) : settings.downloadDir;
+    }
+
+    function render() {
+      if (!d || !settings) return;
+      const name = d.filename;
+      $('#url').value = d.url;
+      $('#title').textContent = name || 'Getting file info…';
+      const m = /\.([a-z0-9]{1,5})$/i.exec(name || '');
+      $('#ext').textContent = m ? m[1].toUpperCase() : d.kind === 'file' ? 'FILE' : 'VIDEO';
+      $('#sub').textContent = [d.size != null ? (d.sizeEstimated ? '~' : '') + fmtBytes(d.size) : 'size unknown', d.category]
+        .filter(Boolean)
+        .join(' · ');
+
+      if (!edited.name && name && document.activeElement !== $('#name')) $('#name').value = name;
+      if (!edited.dir && document.activeElement !== $('#dir')) {
+        $('#dir').value = d.filePath ? d.filePath.replace(/[\\/][^\\/]*$/, '') : folderFor(d.category);
+        $('#cat').value = d.category;
+      }
+
+      // Already downloading quietly while this popup is open (like IDM).
+      const pct = d.progress != null ? d.progress * 100 : null;
+      $('#bg-text').textContent =
+        d.status === 'completed'
+          ? `Already finished in the background (${fmtBytes(d.downloaded)})`
+          : d.status === 'error'
+          ? `Problem: ${d.error}`
+          : d.downloaded
+          ? `Already downloading in the background: ${pct != null ? pct.toFixed(1) + '% · ' : ''}${fmtBytes(d.downloaded)}`
+          : 'Starting in the background…';
+      $('#bg .bar').className = 'bar' + (d.status === 'completed' ? ' done' : d.status === 'error' ? ' error' : '');
+      $('#bg .bar > div').style.width = (pct ?? 0) + '%';
+      $('#start').textContent = d.status === 'completed' ? 'Save' : 'Start Download';
+      $('#later').classList.toggle('hidden', d.status === 'completed');
+    }
+
+    $('#name').addEventListener('input', () => (edited.name = true));
+    $('#dir').addEventListener('input', () => (edited.dir = true));
+    $('#cat').addEventListener('change', () => {
+      $('#dir').value = folderFor($('#cat').value);
+      edited.dir = true;
+    });
+
+    if (window.blitz?.pickFolder) {
+      $('#browse').classList.remove('hidden');
+      $('#browse').onclick = async () => {
+        const dir = await window.blitz.pickFolder($('#dir').value);
+        if (dir) {
+          $('#dir').value = dir;
+          edited.dir = true;
+        }
+      };
+    }
+
+    async function answer(action) {
+      if (answered) return;
+      answered = true;
+      $('#error').textContent = action === 'cancel' ? '' : 'Saving…';
+      try {
+        if ($('#noask').checked) {
+          await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ askBeforeDownload: false }) });
+        }
+        const body = { action };
+        if (action !== 'cancel') {
+          if (edited.dir) body.dir = $('#dir').value.trim();
+          if (edited.name) body.filename = $('#name').value.trim();
+        }
+        await api(`downloads/${id}/confirm`, body);
+        window.close();
+      } catch (e) {
+        answered = false;
+        $('#error').textContent = e.message;
+      }
+    }
+    $('#start').onclick = () => answer('start');
+    $('#later').onclick = () => answer('later');
+    $('#cancel').onclick = () => answer('cancel');
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') answer('cancel');
+      else if (e.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON') answer('start');
+    });
+
+    fetch('/api/settings').then((r) => r.json()).then((s) => { settings = s; render(); });
+    const es = new EventSource('/api/events');
+    es.onmessage = (e) => {
+      const next = JSON.parse(e.data).find((x) => x.id === id);
+      if (!next) { if (d) window.close(); return; } // removed elsewhere
+      d = next;
+      render();
+    };
+  </script>
+</body>
+</html>

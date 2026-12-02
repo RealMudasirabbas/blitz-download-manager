@@ -137,6 +137,40 @@ export class DownloadManager extends EventEmitter {
     return clean;
   }
 
+  // ---- "Download File Info" popup answers ----
+
+  /**
+   * The user answered the popup. action: 'start' | 'later' | 'cancel'. A different folder or
+   * name moves what was already downloaded in the background; nothing is lost.
+   */
+  async confirm(id, { action, dir, filename } = {}) {
+    const d = this.get(id);
+    if (!d) throw new Error('Download not found');
+    d.awaitingConfirm = false;
+    if (action === 'cancel') {
+      await this.remove(id); // also deletes the partial file
+      this.emit('confirmed', d, action);
+      return null;
+    }
+    const curDir = d.filePath ? path.dirname(d.filePath) : d.dir;
+    const wantDir = dir ? path.resolve(dir) : curDir;
+    const changed = wantDir.toLowerCase() !== path.resolve(curDir).toLowerCase() || (filename && filename !== d.filename);
+    if (changed) await d.moveTo(wantDir, filename || d.filename); // pauses it while moving
+    if (action === 'later') {
+      await d.pause();
+      if (d.status !== 'completed') {
+        d.scheduled = false;
+        d._setStatus('scheduled'); // waits for the scheduler, progress kept
+      }
+    } else if (['paused', 'error'].includes(d.status)) {
+      this.resume(id); // was paused for the move: carry on
+    }
+    this.save();
+    this.emit('update');
+    this.emit('confirmed', d, action);
+    return d;
+  }
+
   // ---- "Refresh link" (IDM's "Refresh download address") ----
 
   /** Give a stalled/expired download a new link; it continues from where it stopped. */
@@ -187,7 +221,7 @@ export class DownloadManager extends EventEmitter {
     }
   }
 
-  add({ url, dir, connections, filename, headers, kind, speedLimit, onComplete, later, checksum, quality }) {
+  add({ url, dir, connections, filename, headers, kind, speedLimit, onComplete, later, checksum, quality, confirm }) {
     const href = DownloadManager.parseUrl(url);
     const parsed = new URL(href);
     const cleanHeaders = DownloadManager.cleanHeaders(headers);
@@ -205,7 +239,11 @@ export class DownloadManager extends EventEmitter {
       status: later ? 'scheduled' : 'queued', // "Download later": wait for the scheduler
       checksum: checksum ? parseChecksum(checksum) : null, // throws on nonsense, before anything starts
     });
+    // "Ask first": the file info popup opens, and meanwhile the download already runs (like IDM),
+    // so clicking Start later continues from wherever it got to.
+    d.awaitingConfirm = !!confirm && !later;
     this._attach(d);
+    if (d.awaitingConfirm) this.emit('needs-confirm', d);
     this.save();
     this.emit('update');
     this.pump();
@@ -304,6 +342,7 @@ export class DownloadManager extends EventEmitter {
       this.globalLimiter.setRate(s.speedLimit);
     }
     if (typeof patch.sortByType === 'boolean') s.sortByType = patch.sortByType;
+    if (typeof patch.askBeforeDownload === 'boolean') s.askBeforeDownload = patch.askBeforeDownload;
     if (patch.schedule) {
       s.schedule = normalizeSchedule({ ...s.schedule, ...patch.schedule });
       this.scheduleState.active = false; // new rules: judge the current time afresh
