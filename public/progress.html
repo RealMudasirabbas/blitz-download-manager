@@ -13,7 +13,8 @@
     .tabs button.active { background: var(--panel); color: var(--text); font-weight: 600; border-color: var(--border); }
     .tab { display: none; background: var(--panel); border: 1px solid var(--border); border-top: none; padding: 12px 14px; height: 200px; }
     .tab.active { display: block; }
-    .url { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 10px; }
+    .url { color: var(--muted); margin-bottom: 10px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .url span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .grid { display: grid; grid-template-columns: 150px 1fr; row-gap: 4px; }
     .grid div:nth-child(odd) { color: var(--muted); }
     .grid div:nth-child(even) { font-variant-numeric: tabular-nums; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -45,7 +46,7 @@
   </div>
 
   <section class="tab active" id="tab-status">
-    <div class="url" id="url"></div>
+    <div class="url">from <span id="url"></span> <button type="button" class="link-copy" id="copy">Copy link</button></div>
     <div class="grid">
       <div>Status</div><div id="status"></div>
       <div>File size</div><div id="size"></div>
@@ -120,7 +121,9 @@
       const name = d.filename || 'Starting…';
       document.title = d.status === 'completed' ? `Download complete: ${name}` : pct != null ? `${Math.floor(pct)}% ${name}` : name;
 
-      $('#url').textContent = d.url;
+      let host = d.url;
+      try { host = new URL(d.url).hostname; } catch {}
+      $('#url').textContent = host; // the full link is long noise; Copy link copies it
       $('#url').title = d.url;
       const statusText = d.phase === 'joining' ? 'Joining video and audio…' : {
         downloading: d.activeConnections ? 'Receiving data…' : 'Connecting…',
@@ -216,6 +219,17 @@
     };
 
     $('#hide').onclick = () => window.blitz?.hideProgress();
+    $('#copy').onclick = async () => {
+      const b = $('#copy');
+      try {
+        await navigator.clipboard.writeText(d.url);
+        b.textContent = 'Copied ✓';
+        b.classList.add('done');
+      } catch {
+        b.textContent = 'Copy failed';
+      }
+      setTimeout(() => { b.textContent = 'Copy link'; b.classList.remove('done'); }, 1500);
+    };
     $('#refresh').onclick = () => api(`downloads/${id}/refresh`, 'POST', { open: true });
     $('#pause').onclick =() => api(`downloads/${id}/${['downloading', 'queued'].includes(d?.status) ? 'pause' : 'resume'}`);
     $('#cancel').onclick = async () => {

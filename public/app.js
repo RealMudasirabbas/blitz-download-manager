@@ -69,6 +69,29 @@ function makeRow(d) {
   return tr;
 }
 
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+};
+
+/** Copy text and show "Copied" on the button for a moment. */
+async function copyWithFeedback(btn, text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied ✓';
+    btn.classList.add('done');
+  } catch {
+    btn.textContent = 'Copy failed';
+  }
+  setTimeout(() => {
+    btn.textContent = 'Copy link';
+    btn.classList.remove('done');
+  }, 1500);
+}
+
 /** Short status for the list: includes joining tracks and checksum results. */
 function statusText(d) {
   if (d.phase === 'joining') return 'Joining video + audio…';
@@ -150,7 +173,9 @@ function renderDetails(d) {
   if (!d) return box.classList.add('hidden');
   box.classList.remove('hidden');
   $('#d-name').textContent = displayName(d);
-  $('#d-url').textContent = d.url;
+  // Long download links are noise: show where it comes from, copy the full link on request.
+  $('#d-host').textContent = hostOf(d.url);
+  $('#d-host').title = d.url;
   $('#d-open').disabled = d.status !== 'completed';
 
   const bar = $('#d-segbar');
@@ -319,6 +344,10 @@ function updateBatchHint() {
   }, 250);
 }
 
+$('#d-copy').onclick = () => {
+  const d = sel();
+  if (d) copyWithFeedback($('#d-copy'), d.url);
+};
 $('#d-limit').addEventListener('change', saveOptions);
 $('#d-oncomplete').addEventListener('change', saveOptions);
 
