@@ -3,6 +3,7 @@ import path from 'node:path';
 import { BaseDownload, MAX_RETRIES, IDLE_TIMEOUT, baseHeaders, httpError, sleep } from './downloader.js';
 import { PART_EXT, exists, sanitizeFilename, uniquePath } from './util.js';
 import { muxAudioVideo } from './ffmpeg.js';
+import { cleanTsPiece, cleanTsFile } from './tsclean.js';
 
 export const isHlsUrl = (url) => {
   try {
@@ -267,7 +268,8 @@ export class HlsDownload extends BaseDownload {
           const buf = await inflight.get(t.next);
           inflight.delete(t.next);
           if (this._abort.signal.aborted) throw new Error('aborted');
-          await write(buf);
+          // Pieces disguised as images (fake PNG header) are cut back to the real video/audio.
+          await write(t.init ? buf : cleanTsPiece(buf));
           t.next++;
         }
       } finally {
@@ -284,6 +286,14 @@ export class HlsDownload extends BaseDownload {
     await mkdir(path.dirname(this.filePath), { recursive: true });
     const parts = [];
     for (const t of this.hls.tracks) parts.push(await this._downloadTrack(t));
+
+    // Files downloaded before piece cleaning existed may still hold fake image headers: clean
+    // them once now (only if they don't already start as clean video).
+    for (const [i, t] of this.hls.tracks.entries()) {
+      if (t.init) continue; // fMP4 pieces aren't MPEG-TS
+      const size = await cleanTsFile(parts[i]);
+      if (size != null) t.bytes = size; // keep the saved position in step with the file
+    }
 
     if (parts.length === 1) {
       await this._finish(parts[0]);
