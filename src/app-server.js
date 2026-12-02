@@ -145,7 +145,14 @@ export function startServer({
         else if (action === 'open' && d.status === 'completed') openFile(d.filePath);
         else if (action === 'open-folder') d.status === 'completed' ? showInFolder(d.filePath) : openFile(d.dir);
         else if (action === 'options') return json(res, 200, manager.setOptions(id, await readJson(req)).snapshot());
-        else if (action === 'confirm') {
+        else if (action === 'move') {
+          // { dir, filename? }: move a download (finished or partial) elsewhere, keeping its progress
+          try {
+            return json(res, 200, (await manager.move(id, await readJson(req))).snapshot());
+          } catch (e) {
+            return json(res, 400, { error: e.message });
+          }
+        } else if (action === 'confirm') {
           // answer from the "Download File Info" popup: { action: start|later|cancel, dir?, filename? }
           const b = await readJson(req);
           if (!['start', 'later', 'cancel'].includes(b.action)) return json(res, 400, { error: 'Unknown answer' });

@@ -162,9 +162,14 @@ export class BaseDownload extends EventEmitter {
     return this.isStream ? 'Video' : categoryOf(this.filename || this.url);
   }
 
-  /** Folder a new file goes into: the chosen folder, plus a category sub-folder when sorting by type. */
+  /**
+   * Folder a new file goes into: the chosen folder, or when sorting by type, the folder for its
+   * type (Settings may point a type elsewhere, e.g. Video -> D:\movies; else <folder>\<type>).
+   */
   _targetDir(name) {
-    return this.autoSort ? path.join(this.dir, this.isStream ? 'Video' : categoryOf(name)) : this.dir;
+    if (!this.autoSort) return this.dir;
+    const cat = this.isStream ? 'Video' : categoryOf(name);
+    return this.folderFor?.(cat) ?? path.join(this.dir, cat);
   }
 
   setSpeedLimit(bytesPerSec) {

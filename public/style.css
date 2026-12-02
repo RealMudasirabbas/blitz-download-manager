@@ -162,6 +162,9 @@ tbody tr.selected { background: var(--accent-soft); }
 .ok-text { color: var(--ok) !important; }
 .bad-text { color: var(--err) !important; }
 #batch-hint code { font-size: 12px; }
+.catdirs summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.catdir-grid { display: grid; grid-template-columns: 90px 1fr auto; gap: 6px 8px; align-items: center; margin-top: 8px; }
+.catdir-grid span { color: var(--muted); font-size: 13px; }
 .rf-step { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; font-size: 13px; }
 .status.expired { color: var(--warn); }
 #batch-hint.count { color: var(--accent); }

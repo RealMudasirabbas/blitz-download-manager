@@ -97,7 +97,8 @@
       });
 
     function folderFor(category) {
-      return settings.sortByType !== false ? join(settings.downloadDir, category) : settings.downloadDir;
+      if (settings.sortByType === false) return settings.downloadDir;
+      return settings.categoryDirs?.[category] || join(settings.downloadDir, category); // per-type folder from Settings
     }
 
     function render() {

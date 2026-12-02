@@ -394,6 +394,12 @@ $('#btn-settings').onclick = async () => {
   formSet.speedLimit.value = s.speedLimit ? Math.round(s.speedLimit / 1024) : '';
   formSet.sortByType.checked = s.sortByType !== false;
   formSet.askBeforeDownload.checked = s.askBeforeDownload !== false;
+  const sep = s.downloadDir.includes('\\') ? '\\' : '/';
+  for (const cat of CATEGORY_NAMES) {
+    const input = formSet.elements[`catdir-${cat}`];
+    input.value = s.categoryDirs?.[cat] || '';
+    input.placeholder = s.downloadDir.replace(/[\\/]+$/, '') + sep + cat;
+  }
   dlgSet.showModal();
 };
 dlgSet.addEventListener('close', () => {
@@ -405,6 +411,7 @@ dlgSet.addEventListener('close', () => {
     speedLimit: (Number(formSet.speedLimit.value) || 0) * 1024,
     sortByType: formSet.sortByType.checked,
     askBeforeDownload: formSet.askBeforeDownload.checked,
+    categoryDirs: Object.fromEntries(CATEGORY_NAMES.map((c) => [c, formSet.elements[`catdir-${c}`].value.trim()])),
   }));
 });
 
@@ -434,6 +441,13 @@ dlgSched.addEventListener('close', () => {
     },
   }));
 });
+
+// Settings: one folder field per type (IDM's per-category folders). Built before the
+// folder-picker wiring below, which adds the Browse buttons' behaviour.
+const CATEGORY_NAMES = ['Video', 'Music', 'Documents', 'Compressed', 'Programs', 'Images', 'Other'];
+$('#catdirs').innerHTML = CATEGORY_NAMES.map(
+  (c) => `<span>${c}</span><input name="catdir-${c}" spellcheck="false" /><button type="button" class="browse hidden" data-for="catdir-${c}">Browse…</button>`,
+).join('');
 
 // desktop app only: progress windows + native folder picker
 if (window.blitz?.openProgress) {

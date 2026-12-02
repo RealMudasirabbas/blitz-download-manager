@@ -40,6 +40,36 @@ after(async () => {
   await rm(tmp, { recursive: true, force: true });
 });
 
+test('a folder per type (Video -> its own folder), and moving downloads keeps their state', async () => {
+  const main = path.join(tmp, 'D', 'Downloads');
+  const movies = path.join(tmp, 'D', 'movies');
+  const m = new DownloadManager({ dataFile: path.join(tmp, 'pertype.json'), defaults: { downloadDir: main, maxConcurrent: 3, connections: 2 } });
+  await m.init();
+  m.updateSettings({ categoryDirs: { Video: movies, Bogus: '/x', Music: '  ' } });
+  assert.deepEqual(m.settings.categoryDirs, { Video: movies }, 'unknown types and blanks dropped');
+
+  const film = m.add({ url: `${base}/film.mp4` });
+  const zip = m.add({ url: `${base}/stuff.zip` });
+  const part = m.add({ url: `${base}/slow/big.rar` });
+  while (film.status !== 'completed' || zip.status !== 'completed') await sleep(20);
+  assert.equal(path.dirname(film.filePath), movies, 'videos go to their own folder');
+  assert.equal(path.dirname(zip.filePath), path.join(main, 'Compressed'), 'others: <download folder>\\<type>');
+
+  // Move a finished file and a running download elsewhere.
+  const elsewhere = path.join(tmp, 'elsewhere');
+  await m.move(film.id, { dir: elsewhere });
+  assert.equal(film.filePath, path.join(elsewhere, 'film.mp4'));
+  assert.equal(film.status, 'completed');
+  assert.deepEqual(await readFile(film.filePath), DATA);
+  while (part.downloaded < 200_000) await sleep(20);
+  await m.move(part.id, { dir: elsewhere });
+  assert.ok(['queued', 'downloading'].includes(part.status), 'a running download carries on after the move');
+  while (part.status !== 'completed') await sleep(20);
+  assert.equal(part.filePath, path.join(elsewhere, 'big.rar'));
+  assert.deepEqual(await readFile(part.filePath), DATA);
+  await m.shutdown();
+});
+
 test('old Downloads\\FastDL\\<type> files move to Downloads\\<type>, partial downloads keep their progress', async () => {
   const downloads = path.join(tmp, 'Downloads');
   const old = path.join(downloads, 'FastDL');

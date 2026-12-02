@@ -8,6 +8,9 @@ import { RateLimiter } from './limiter.js';
 import { normalizeSchedule, scheduleAction } from './scheduler.js';
 import { parseChecksum } from './checksum.js';
 import { PART_EXT, uniquePath } from './util.js';
+import { CATEGORIES, OTHER } from './categories.js';
+
+const CATEGORY_NAMES = [...Object.keys(CATEGORIES), OTHER];
 
 const ALLOWED_HEADERS = ['cookie', 'referer', 'user-agent', 'origin'];
 const ON_COMPLETE = ['none', 'open', 'folder'];
@@ -154,6 +157,7 @@ export class DownloadManager extends EventEmitter {
           .map((x) => x.filePath.toLowerCase()),
       );
     d.globalLimiter = this.globalLimiter;
+    d.folderFor = (cat) => this.settings.categoryDirs?.[cat] || path.join(d.dir, cat);
     let lastStatus = d.status;
     d.on('change', () => {
       const prev = lastStatus;
@@ -214,6 +218,20 @@ export class DownloadManager extends EventEmitter {
       out[u] = text;
     }
     return Object.keys(out).length ? out : null;
+  }
+
+  /** Move a download (finished or not) to another folder/name; its state is kept. */
+  async move(id, { dir, filename } = {}) {
+    const d = this.get(id);
+    if (!d) throw new Error('Download not found');
+    if (!dir) throw new Error('No folder given');
+    const status = d.status;
+    await d.moveTo(dir, filename || d.filename); // pauses it while moving
+    if (status === 'downloading' || status === 'queued') this.resume(id);
+    else if (d.status !== status) d._setStatus(status);
+    this.save();
+    this.emit('update');
+    return d;
   }
 
   // ---- "Download File Info" popup answers ----
@@ -423,6 +441,14 @@ export class DownloadManager extends EventEmitter {
     }
     if (typeof patch.sortByType === 'boolean') s.sortByType = patch.sortByType;
     if (typeof patch.askBeforeDownload === 'boolean') s.askBeforeDownload = patch.askBeforeDownload;
+    if (patch.categoryDirs && typeof patch.categoryDirs === 'object') {
+      // Per-type folders (like IDM): { Video: 'D:\\movies' }. Empty = <download folder>\<type>.
+      const out = {};
+      for (const [cat, p] of Object.entries(patch.categoryDirs)) {
+        if (CATEGORY_NAMES.includes(cat) && typeof p === 'string' && p.trim()) out[cat] = path.resolve(p.trim());
+      }
+      s.categoryDirs = out;
+    }
     if (patch.schedule) {
       s.schedule = normalizeSchedule({ ...s.schedule, ...patch.schedule });
       this.scheduleState.active = false; // new rules: judge the current time afresh
