@@ -112,9 +112,13 @@ chrome.webRequest.onHeadersReceived.addListener(
     const h = {};
     for (const x of d.responseHeaders ?? []) h[x.name.toLowerCase()] = x.value ?? '';
     const ct = (h['content-type'] || '').toLowerCase();
-    const isHls = ct.includes('mpegurl') || /\.m3u8(\?|$)/i.test(d.url);
+    // "m3u8" anywhere in the address (…/m3u8/…, playlist.m3u8.txt, ?format=m3u8): playlists found
+    // only by their content are reported by page-hook.js instead.
+    const isHls = ct.includes('mpegurl') || /m3u8/i.test(d.url);
+    // The frame that asked for it: video hosts often only serve the player that embeds them.
+    const referer = d.initiator && /^https?:/.test(d.initiator) ? d.initiator + '/' : undefined;
     if (ct.includes('dash+xml') || /\.mpd(\?|$)/i.test(d.url)) {
-      saveMedia(d.tabId, { url: cleanUrl(d.url), kind: 'dash', size: null, type: 'dash', time: Date.now() });
+      saveMedia(d.tabId, { url: cleanUrl(d.url), kind: 'dash', size: null, type: 'dash', referer, time: Date.now() });
       return;
     }
     if (!isHls) {
@@ -129,7 +133,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (!isHls && size !== null && size < 200 * 1024) return; // too small to be a real video
 
     const url = cleanUrl(d.url);
-    const item = { url, kind: isHls ? 'hls' : 'file', size, type: ct.split(';')[0], time: Date.now() };
+    const item = { url, kind: isHls ? 'hls' : 'file', size, type: ct.split(';')[0], referer, time: Date.now() };
     saveMedia(d.tabId, item);
   },
   { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'object'] },
@@ -144,6 +148,12 @@ function saveMedia(tabId, item) {
     if (existing) {
       existing.size ??= item.size;
       existing.time = item.time;
+      // prefer the player frame's full address (page-hook) over just its origin (webRequest)
+      if (item.referer && item.referer.length > (existing.referer?.length ?? 0)) existing.referer = item.referer;
+      if (item.text && !existing.text) {
+        existing.text = item.text;
+        delete existing.info; // inspect again, now from the text the player got
+      }
     } else {
       list.push(item);
       if (list.length > MAX_PER_TAB) list.shift();
@@ -181,9 +191,11 @@ function mediaInfo(text) {
 }
 
 /** Read an HLS playlist: its qualities (if it's a master playlist), length, and whether it's protected. */
-async function inspectHls(url) {
+async function inspectHls(url, knownText) {
   try {
-    const { text, url: base } = await fetchText(url);
+    // Prefer the playlist exactly as the site's player received it: fetching it again from here
+    // is often refused by video hosts.
+    const { text, url: base } = knownText ? { text: knownText, url } : await fetchText(url);
     if (!text.trimStart().startsWith('#EXTM3U')) return { error: true };
     if (!text.includes('#EXT-X-STREAM-INF')) return { master: false, ...mediaInfo(text) };
 
@@ -207,7 +219,11 @@ async function inspectHls(url) {
     const variants = [...byHeight.values()].sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
     // All qualities share the same length: read it once from the best one.
     let info = { duration: 0, encrypted: false, live: false };
-    if (variants[0]) info = mediaInfo((await fetchText(variants[0].url)).text);
+    try {
+      if (variants[0]) info = mediaInfo((await fetchText(variants[0].url)).text);
+    } catch {
+      // the host refused us: still list the qualities, just without sizes
+    }
     return { master: true, variants, ...info };
   } catch {
     return { error: true };
@@ -215,9 +231,9 @@ async function inspectHls(url) {
 }
 
 /** Read a DASH manifest: its video qualities, length, and whether it is protected or live. */
-async function inspectDash(url) {
+async function inspectDash(url, knownText) {
   try {
-    const { text } = await fetchText(url);
+    const { text } = knownText ? { text: knownText } : await fetchText(url);
     if (!/<MPD[\s>]/i.test(text)) return { error: true };
     if (/<ContentProtection/i.test(text)) return { problem: 'This video is copy-protected and cannot be downloaded.' };
     if (/type\s*=\s*"dynamic"/i.test(text)) return { problem: 'Live streams cannot be downloaded.' };
@@ -250,7 +266,7 @@ async function buildChoices(tabId) {
   let changed = false;
   for (const it of list) {
     if (it.kind === 'hls' && it.info === undefined) {
-      it.info = await inspectHls(it.url);
+      it.info = await inspectHls(it.url, it.text);
       changed = true;
     }
   }
@@ -263,11 +279,15 @@ async function buildChoices(tabId) {
   for (const it of list) {
     if (it.kind === 'dash') {
       if (it.info === undefined) {
-        it.info = await inspectDash(it.url);
+        it.info = await inspectDash(it.url, it.text);
         await chrome.storage.session.set({ [key(tabId)]: list });
       }
       const info = it.info;
-      if (info.error) continue;
+      if (info.error) {
+        // couldn't read it from here (host refused us): still offer it, Blitz will try with the player's details
+        groups.push({ title: 'Video stream', options: [{ url: it.url, kind: 'dash', label: 'Video (best quality)', referer: it.referer }] });
+        continue;
+      }
       if (info.problem) {
         groups.push({ title: 'Video stream', problem: info.problem });
         continue;
@@ -278,6 +298,7 @@ async function buildChoices(tabId) {
         options: (info.qualities.length ? info.qualities : [{ height: 0, bandwidth: 0 }]).map((q) => ({
           url: it.url,
           kind: 'dash',
+          referer: it.referer,
           quality: q.height || null,
           label: q.height ? qualityLabel(q.height) : 'Video',
           size: q.bandwidth && info.duration ? Math.round(((q.bandwidth + info.audioBandwidth) / 8) * info.duration) : null,
@@ -286,7 +307,11 @@ async function buildChoices(tabId) {
     } else if (it.kind === 'hls') {
       if (fromMaster.has(it.url)) continue;
       const info = it.info ?? {};
-      if (info.error) continue;
+      if (info.error) {
+        // couldn't read it from here (host refused us): still offer it, Blitz will try with the player's details
+        groups.push({ title: 'Video stream', options: [{ url: it.url, kind: 'hls', label: 'Video (best quality)', referer: it.referer }] });
+        continue;
+      }
       if (info.encrypted) {
         groups.push({ title: 'Video stream', problem: 'This video is copy-protected and cannot be downloaded.' });
         continue;
@@ -301,17 +326,24 @@ async function buildChoices(tabId) {
         ? info.variants.map((v) => ({
             url: it.url,
             kind: 'hls',
+            referer: it.referer,
             quality: v.height || null,
             label: v.height ? qualityLabel(v.height) : `${Math.round(v.bandwidth / 1000)} kbps`,
             size: v.bandwidth && info.duration ? Math.round((v.bandwidth / 8) * info.duration) : null,
           }))
-        : [{ url: it.url, kind: 'hls', label: 'Video', size: null }];
+        : [{ url: it.url, kind: 'hls', label: 'Video', size: null, referer: it.referer }];
       groups.push({ title: 'Video stream', duration: info.duration || null, options });
     } else {
       let p = it.url;
       try { p = decodeURIComponent(new URL(it.url).pathname); } catch {}
       const q = /(?:^|[^\d])(2160|1440|1080|720|540|480|360|240)p?(?:[^\d]|$)/i.exec(p);
-      files.push({ url: it.url, kind: 'file', label: q ? qualityLabel(Number(q[1])) : (it.type || 'video').replace(/^(video|audio)\//, '').toUpperCase(), size: it.size });
+      files.push({
+        url: it.url,
+        kind: 'file',
+        referer: it.referer,
+        label: q ? qualityLabel(Number(q[1])) : (it.type || 'video').replace(/^(video|audio)\//, '').toUpperCase(),
+        size: it.size,
+      });
     }
   }
   if (files.length) {
@@ -333,8 +365,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const extra = { kind: item.kind, quality: item.quality || undefined };
     // Streams have no file name of their own: use the page title plus the chosen quality.
     const stream = item.kind === 'hls' || item.kind === 'dash';
-    if (stream && title) extra.filename = item.label && item.label !== 'Video' ? `${title} ${item.label.split(' ')[0]}` : title;
-    sendToBlitz(item.url, sender.tab?.url, extra).then(reply);
+    if (stream && title) extra.filename = /^(Video|Video \(best quality\))$/.test(item.label || 'Video') ? title : `${title} ${item.label.split(' ')[0]}`;
+    // Referer: the frame whose player loaded it (embedded video hosts check this), else the page.
+    sendToBlitz(item.url, item.referer || sender.url || sender.tab?.url, extra).then(reply);
     return true;
+  }
+  if (msg.type === 'blitz-playlist') {
+    // A playlist page-hook.js recognised by its content, as the player received it.
+    let host = '';
+    try { host = new URL(msg.url).hostname; } catch { return; }
+    if (SKIP_HOSTS.test(host) || tabId == null) return;
+    const text = typeof msg.text === 'string' && msg.text.length <= 300_000 ? msg.text : undefined;
+    saveMedia(tabId, {
+      url: msg.url,
+      kind: msg.kind === 'dash' ? 'dash' : 'hls',
+      size: null,
+      type: msg.kind,
+      referer: msg.page || sender.url,
+      text,
+      time: Date.now(),
+    });
   }
 });
