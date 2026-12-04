@@ -1,7 +1,7 @@
 {
   "name": "blitz-download-manager",
   "productName": "Blitz",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Blitz: a fast multi-connection download manager with pause/resume, queue, scheduler, categories, speed limiter, video grabber, desktop app, CLI and browser integration.",
   "author": "Blitz",

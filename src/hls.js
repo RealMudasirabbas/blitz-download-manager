@@ -68,6 +68,9 @@ export function parsePlaylist(text, baseUrl) {
   return { master: false, segments, init, encrypted, byteRange, live: !lines.includes('#EXT-X-ENDLIST') };
 }
 
+/** A variant's height in pixels from RESOLUTION=1920x1080 (0 if unknown). */
+export const variantHeight = (v) => Number(v?.resolution?.split('x')[1] || 0);
+
 /** Pick the variant for a wanted height (e.g. 1080), or the best one. */
 export function pickVariant(variants, height) {
   const sorted = [...variants].sort((a, b) => b.bandwidth - a.bandwidth);
@@ -87,6 +90,7 @@ export class HlsDownload extends BaseDownload {
     super(o);
     this.kind = 'hls';
     this.quality = o.quality ?? null; // wanted height, e.g. 1080; null = best
+    this.qualityFallback = o.qualityFallback ?? null; // { wanted, got } when the site refused the wanted quality
     this.playlists = o.playlists ?? null; // { url: text } as the site's player received them (from the extension)
     this.hls = o.hls ?? null; // { variant, tracks: [{ name, segments, init, next, bytes, initDone }] }
     if (this.hls && !this.hls.tracks) {
@@ -111,9 +115,26 @@ export class HlsDownload extends BaseDownload {
    * some hosts allow each playlist address to be loaded only once (by the player).
    */
   async _fetchText(url) {
+    if (this._captured(url)) return this.playlists[url];
+    try {
+      return (await this._fetchBuf(url, false, 'the playlist')).toString('utf8');
+    } catch (e) {
+      // Refused before anything was downloaded: an expired link isn't the likely story, and
+      // "Refresh link" isn't the obvious fix. Say what actually helps.
+      if (e.linkExpired && !this.hls) {
+        e.message =
+          `The video site refused the stream (${/HTTP \d+/.exec(e.message)?.[0] ?? 'refused'}). ` +
+          'Reload the web page, play the video for a few seconds, then click Download again. ' +
+          'If it keeps happening, reload the Blitz extension (chrome://extensions → Blitz → ↻).';
+      }
+      throw e;
+    }
+  }
+
+  /** True if the browser extension passed along the text the site's player received for this playlist. */
+  _captured(url) {
     const known = this.playlists?.[url];
-    if (typeof known === 'string' && known.trimStart().startsWith('#EXTM3U')) return known;
-    return (await this._fetchBuf(url, false, 'the playlist')).toString('utf8');
+    return typeof known === 'string' && known.trimStart().startsWith('#EXTM3U');
   }
 
   /** Fetch a whole resource into memory with retries and an idle timeout. `what` names it in errors. */
@@ -176,7 +197,23 @@ export class HlsDownload extends BaseDownload {
     if (pl.master) {
       if (!pl.variants.length) throw new Error('The playlist has no video streams');
       variant = pickVariant(pl.variants, this.quality);
-      tracks.push(await this._loadTrack('video', variant.uri));
+      try {
+        tracks.push(await this._loadTrack('video', variant.uri));
+      } catch (e) {
+        // Many players start with one quality and only load the others on demand, and some hosts refuse
+        // a quality's playlist that their own player hasn't asked for yet. If the player already loaded
+        // another quality, use the best of those instead of failing.
+        const loaded = pl.variants.filter((v) => v !== variant && this._captured(v.uri)).sort((a, b) => b.bandwidth - a.bandwidth)[0];
+        if (!e.linkExpired || !loaded) throw e;
+        const wanted = variantHeight(variant);
+        variant = loaded;
+        tracks.push(await this._loadTrack('video', variant.uri));
+        this.qualityFallback = { wanted, got: variantHeight(variant) };
+        // The extension names streams "<title> 1080p": keep the name honest about what was saved.
+        if (wanted && this.qualityFallback.got && this.filename?.includes(`${wanted}p`)) {
+          this.filename = this.filename.replace(`${wanted}p`, `${this.qualityFallback.got}p`);
+        }
+      }
       const audioUrl = variant.audio && pl.audioGroups[variant.audio];
       if (audioUrl) tracks.push(await this._loadTrack('audio', audioUrl)); // sound sent separately: get it too
     } else {
@@ -318,7 +355,7 @@ export class HlsDownload extends BaseDownload {
   }
 
   toJSON() {
-    return { ...super.toJSON(), quality: this.quality, hls: this.hls };
+    return { ...super.toJSON(), quality: this.quality, qualityFallback: this.qualityFallback ?? null, hls: this.hls };
   }
 
   snapshot() {

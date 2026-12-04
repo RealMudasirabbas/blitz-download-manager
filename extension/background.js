@@ -295,7 +295,9 @@ async function buildChoices(tabId) {
   const fromMaster = new Set(list.flatMap((it) => (it.info?.master ? it.info.variants.map((v) => v.url) : [])));
   const groups = [];
   const files = [];
-  for (const it of list) {
+  // Newest first: sites that switch episodes without reloading the page keep the older episodes'
+  // (by now expired) streams in the list too, and the one playing now should be the first choice.
+  for (const it of [...list].sort((a, b) => (b.time ?? 0) - (a.time ?? 0))) {
     if (it.kind === 'dash') {
       if (it.info === undefined) {
         it.info = await inspectDash(it.url, it.text);
